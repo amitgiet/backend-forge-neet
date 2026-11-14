@@ -1,6 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const User = require('../models/User');
 const Flashcard = require('../models/Flashcard');
 const FlashcardProgress = require('../models/FlashcardProgress');
 const FormulaProgress = require('../models/FormulaProgress');
@@ -578,11 +579,16 @@ class FlashcardService {
             { $group: { _id: '$status', count: { $sum: 1 } } },
         ]);
 
-        const [formulaDue, flashcardDue, flashcardStats, formulaStats] = await Promise.all([
+        const userPromise = userId
+            ? User.findById(userId).select('gamification').lean().catch(() => null)
+            : Promise.resolve(null);
+
+        const [formulaDue, flashcardDue, flashcardStats, formulaStats, userDoc] = await Promise.all([
             formulaDuePromise.catch(() => 0),
             flashcardDuePromise.catch(() => 0),
             flashcardStatsPromise.catch(() => []),
             formulaStatsPromise.catch(() => []),
+            userPromise,
         ]);
 
         const getStat = (arr, statusName) => {
@@ -591,12 +597,13 @@ class FlashcardService {
         };
 
         const subjectsCatalog = await this.getSubjects(userId);
+        const streak = userDoc?.gamification?.currentStreak || 0;
 
         return {
             success: true,
             data: {
                 dailyDueCount: (formulaDue || 0) + (flashcardDue || 0),
-                dailyStreak: 14,
+                dailyStreak: streak,
                 formulas: {
                     totalCards: 842,
                     masteredCards: getStat(formulaStats, 'memorized'),

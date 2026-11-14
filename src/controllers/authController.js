@@ -6,6 +6,7 @@ const StudySession = require('../models/StudySession');
 const TestAttempt = require('../models/TestAttempt');
 const QuizMeta = require('../models/QuizMeta');
 const ImportedCurriculumQuizRun = require('../models/ImportedCurriculumQuizRun');
+const ImportedQuestion = require('../models/ImportedQuestion');
 const Challenge = require('../models/Challenge');
 const ErrorResponse = require('../utils/errorResponse');
 const bcrypt = require('bcryptjs');
@@ -177,9 +178,60 @@ exports.getMe = async (req, res, next) => {
             await ensureReferralForUser(user);
         }
 
+        let totalQuestionsInBank = 92999;
+        try {
+            totalQuestionsInBank = await ImportedQuestion.countDocuments({ isActive: { $ne: false } });
+        } catch (_) {}
+
+        // Calculate real actual question attempts across test attempts and curriculum quiz runs
+        const [testAgg, currAgg] = await Promise.all([
+            TestAttempt.aggregate([
+                { $match: { userId: user._id, status: { $in: ['submitted', 'COMPLETED'] } } },
+                {
+                    $group: {
+                        _id: null,
+                        attempted: { $sum: { $ifNull: ['$results.attempted', 0] } },
+                        correct: { $sum: { $ifNull: ['$results.correct', 0] } }
+                    }
+                }
+            ]),
+            ImportedCurriculumQuizRun.aggregate([
+                { $match: { userId: user._id, status: 'submitted' } },
+                {
+                    $group: {
+                        _id: null,
+                        attempted: { $sum: { $ifNull: ['$totalQuestions', 0] } },
+                        correct: { $sum: { $ifNull: ['$correctAnswers', 0] } }
+                    }
+                }
+            ])
+        ]);
+
+        const totalTestAttempted = testAgg[0]?.attempted || 0;
+        const totalTestCorrect = testAgg[0]?.correct || 0;
+        const totalCurrAttempted = currAgg[0]?.attempted || 0;
+        const totalCurrCorrect = currAgg[0]?.correct || 0;
+
+        const realTotalAttempted = Math.max(Number(user.analytics?.totalQuestionsAttempted || 0), totalTestAttempted + totalCurrAttempted);
+        const realTotalCorrect = Math.max(Number(user.analytics?.totalQuestionsCorrect || 0), totalTestCorrect + totalCurrCorrect);
+        const realOverallAccuracy = realTotalAttempted > 0 ? Math.round((realTotalCorrect / realTotalAttempted) * 100) : 0;
+
+        if (user.analytics?.totalQuestionsAttempted !== realTotalAttempted) {
+            user.analytics.totalQuestionsAttempted = realTotalAttempted;
+            user.analytics.totalQuestionsCorrect = realTotalCorrect;
+            user.analytics.overallAccuracy = realOverallAccuracy;
+            await user.save().catch(() => {});
+        }
+
+        const userData = user.toObject();
+        userData.totalQuestionsInBank = totalQuestionsInBank;
+        userData.analytics.totalQuestionsAttempted = realTotalAttempted;
+        userData.analytics.totalQuestionsCorrect = realTotalCorrect;
+        userData.analytics.overallAccuracy = realOverallAccuracy;
+
         res.status(200).json({
             success: true,
-            data: user
+            data: userData
         });
     } catch (error) {
         next(error);
@@ -645,6 +697,219 @@ exports.getTodayProgress = async (req, res, next) => {
                 subjectBreakdown,
                 resourcesViewedToday: resourceData.count || 0,
                 topperStudyMinutes,
+            }
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// @desc    Get dynamic daily performance stats for top hero card
+// @route   GET /api/v1/auth/daily-performance
+// @access  Private
+exports.getDailyPerformance = async (req, res, next) => {
+    try {
+        if (!req.user || !mongoose.Types.ObjectId.isValid(req.user._id)) {
+            return res.status(200).json({
+                success: true,
+                data: {
+                    streak: 0,
+                    practicedToday: 0,
+                    correctToday: 0,
+                    dailyTarget: 50,
+                    accuracyToday: 0,
+                    overallAccuracy: 0,
+                    studyTimeMinutes: 0,
+                    completionPercentage: 0,
+                }
+            });
+        }
+
+        const userId = new mongoose.Types.ObjectId(req.user._id);
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+
+        const endOfDay = new Date();
+        endOfDay.setHours(23, 59, 59, 999);
+
+        const user = await User.findById(userId).select('gamification analytics profile');
+
+        let DailyChallengeAttempt;
+        try { DailyChallengeAttempt = require('../models/DailyChallengeAttempt'); } catch (_) { }
+
+        let NcertTopicQuizAttempt;
+        try { NcertTopicQuizAttempt = require('../models/NcertTopicQuizAttempt'); } catch (_) { }
+
+        const [sessionAgg, testAgg, generatedQuizAgg, curriculumAgg, dailyChallengeAgg, ncertTopicAgg] = await Promise.all([
+            StudySession.aggregate([
+                {
+                    $match: {
+                        userId,
+                        status: 'COMPLETED',
+                        startTime: { $gte: startOfDay, $lte: endOfDay }
+                    }
+                },
+                {
+                    $group: {
+                        _id: null,
+                        studyTimeMinutes: { $sum: { $ifNull: ['$duration', 0] } },
+                        questionsAttempted: { $sum: { $ifNull: ['$questionsSolved', 0] } }
+                    }
+                }
+            ]),
+            TestAttempt.aggregate([
+                {
+                    $match: {
+                        userId,
+                        status: 'submitted',
+                        submittedAt: { $gte: startOfDay, $lte: endOfDay }
+                    }
+                },
+                {
+                    $group: {
+                        _id: null,
+                        questionsAttempted: { $sum: { $ifNull: ['$results.attempted', 0] } },
+                        correctAnswers: { $sum: { $ifNull: ['$results.correct', 0] } },
+                        studyTimeSeconds: { $sum: { $ifNull: ['$results.timeAnalysis.totalTime', 0] } }
+                    }
+                }
+            ]),
+            QuizMeta.aggregate([
+                { $match: { ownerUserId: userId } },
+                { $unwind: '$attempts' },
+                {
+                    $match: {
+                        'attempts.userId': userId,
+                        'attempts.attemptDate': { $gte: startOfDay, $lte: endOfDay }
+                    }
+                },
+                {
+                    $group: {
+                        _id: null,
+                        questionsAttempted: { $sum: { $ifNull: ['$attempts.totalQuestions', 0] } },
+                        correctAnswers: { $sum: { $ifNull: ['$attempts.score', 0] } },
+                        studyTimeSeconds: { $sum: { $ifNull: ['$attempts.timeTaken', 0] } }
+                    }
+                }
+            ]),
+            ImportedCurriculumQuizRun.aggregate([
+                {
+                    $match: {
+                        userId,
+                        status: 'submitted',
+                        submittedAt: { $gte: startOfDay, $lte: endOfDay }
+                    }
+                },
+                {
+                    $group: {
+                        _id: null,
+                        questionsAttempted: { $sum: { $ifNull: ['$totalQuestions', 0] } },
+                        correctAnswers: { $sum: { $ifNull: ['$correctAnswers', 0] } },
+                        elapsedSeconds: { $sum: { $ifNull: ['$elapsedSeconds', 0] } }
+                    }
+                }
+            ]),
+            DailyChallengeAttempt
+                ? DailyChallengeAttempt.aggregate([
+                    {
+                        $match: {
+                            userId,
+                            createdAt: { $gte: startOfDay, $lte: endOfDay }
+                        }
+                    },
+                    {
+                        $group: {
+                            _id: null,
+                            questionsAttempted: { $sum: 10 },
+                            correctAnswers: { $sum: { $round: [{ $multiply: [10, { $divide: [{ $ifNull: ['$accuracy', 0] }, 100] }] }, 0] } },
+                            elapsedSeconds: { $sum: { $ifNull: ['$timeTakenSeconds', 0] } }
+                        }
+                    }
+                ])
+                : Promise.resolve([]),
+            NcertTopicQuizAttempt
+                ? NcertTopicQuizAttempt.aggregate([
+                    {
+                        $match: {
+                            userId,
+                            createdAt: { $gte: startOfDay, $lte: endOfDay }
+                        }
+                    },
+                    {
+                        $group: {
+                            _id: null,
+                            questionsAttempted: { $sum: { $ifNull: ['$totalQuestions', 0] } },
+                            correctAnswers: { $sum: { $ifNull: ['$score', 0] } },
+                            elapsedSeconds: { $sum: { $ifNull: ['$timeTakenSeconds', 0] } }
+                        }
+                    }
+                ])
+                : Promise.resolve([])
+        ]);
+
+        const sessionData = sessionAgg[0] || { studyTimeMinutes: 0, questionsAttempted: 0 };
+        const testData = testAgg[0] || { questionsAttempted: 0, correctAnswers: 0, studyTimeSeconds: 0 };
+        const generatedData = generatedQuizAgg[0] || { questionsAttempted: 0, correctAnswers: 0, studyTimeSeconds: 0 };
+        const currData = curriculumAgg[0] || { questionsAttempted: 0, correctAnswers: 0, elapsedSeconds: 0 };
+        const challengeData = dailyChallengeAgg[0] || { questionsAttempted: 0, correctAnswers: 0, elapsedSeconds: 0 };
+        const ncertData = ncertTopicAgg[0] || { questionsAttempted: 0, correctAnswers: 0, elapsedSeconds: 0 };
+
+        const practicedToday = Math.max(
+            0,
+            Number(sessionData.questionsAttempted || 0) +
+            Number(testData.questionsAttempted || 0) +
+            Number(generatedData.questionsAttempted || 0) +
+            Number(currData.questionsAttempted || 0) +
+            Number(challengeData.questionsAttempted || 0) +
+            Number(ncertData.questionsAttempted || 0)
+        );
+
+        const correctToday = Math.max(
+            0,
+            Number(testData.correctAnswers || 0) +
+            Number(generatedData.correctAnswers || 0) +
+            Number(currData.correctAnswers || 0) +
+            Number(challengeData.correctAnswers || 0) +
+            Number(ncertData.correctAnswers || 0)
+        );
+
+        const accuracyBase =
+            Number(testData.questionsAttempted || 0) +
+            Number(generatedData.questionsAttempted || 0) +
+            Number(currData.questionsAttempted || 0) +
+            Number(challengeData.questionsAttempted || 0) +
+            Number(ncertData.questionsAttempted || 0);
+
+        const accuracyToday = accuracyBase > 0 ? Math.round((correctToday / accuracyBase) * 100) : 0;
+        const overallAccuracy = Number(user?.analytics?.overallAccuracy || 0);
+        const streak = Number(user?.gamification?.currentStreak || 0);
+
+        const dailyTarget = 50;
+        const completionPercentage = Math.min(100, Math.round((practicedToday / dailyTarget) * 100));
+
+        const studyTimeMinutes = Math.max(
+            0,
+            Math.round(
+                Number(sessionData.studyTimeMinutes || 0) +
+                Number(testData.studyTimeSeconds || 0) / 60 +
+                Number(generatedData.studyTimeSeconds || 0) / 60 +
+                Number(currData.elapsedSeconds || 0) / 60 +
+                Number(challengeData.elapsedSeconds || 0) / 60 +
+                Number(ncertData.elapsedSeconds || 0) / 60
+            )
+        );
+
+        res.status(200).json({
+            success: true,
+            data: {
+                streak,
+                practicedToday,
+                correctToday,
+                dailyTarget,
+                accuracyToday,
+                overallAccuracy,
+                studyTimeMinutes,
+                completionPercentage
             }
         });
     } catch (error) {

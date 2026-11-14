@@ -1,0 +1,13 @@
+{
+  "version": 1794679980906,
+  "schemaVersion": 1,
+  "sha256": "9a2b8fbf8dd34f6dc39eeabf45671419ff44acb2907e30f9a7e71565aae427a1",
+  "compressedSize": 32016,
+  "rawSize": 278528,
+  "url": "https://pub-40a2605de1864a799bb5b2d5eb0ba268.r2.dev/seeds/neetforge_seed_v1794679980906.sqlite.gz",
+  "rawUrl": "https://pub-40a2605de1864a799bb5b2d5eb0ba268.r2.dev/seeds/neetforge_seed_v1794679980906.sqlite",
+  "compression": "gzip",
+  "generatedAt": "2026-11-14T18:13:03.472Z",
+  "questionCount": 50,
+  "chapterCount": 40
+}

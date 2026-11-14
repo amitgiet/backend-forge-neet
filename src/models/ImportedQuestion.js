@@ -234,6 +234,9 @@ ImportedQuestionSchema.index({ subject: 1, chapterId: 1, difficulty: 1 });
 ImportedQuestionSchema.index({ chapterId: 1, subTopic: 1 });
 ImportedQuestionSchema.index({ isPYQ: 1, pyqYear: -1 });
 ImportedQuestionSchema.index({ isPYQ: 1, subject: 1, pyqYear: -1 });
+ImportedQuestionSchema.index({ topic: 1, isPYQ: 1, pyqYear: -1 }, { name: 'idx_pyq_topic_year' });
+ImportedQuestionSchema.index({ chapterId: 1, isPYQ: 1, pyqYear: -1 }, { name: 'idx_pyq_chapter_year' });
+ImportedQuestionSchema.index({ subject: 1, isPYQ: 1, pyqYear: -1 }, { name: 'idx_pyq_subject_year' });
 ImportedQuestionSchema.index({ tags: 1 });
 ImportedQuestionSchema.index({ subject: 1, questionId: 1, language: 1 }, { unique: true });
 

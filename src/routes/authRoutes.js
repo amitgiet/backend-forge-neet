@@ -11,6 +11,7 @@ const {
     getDashboard,
     getTodayProgress,
     getTodayQuest,
+    getDailyPerformance,
     sendOtp,
     verifyOtpLogin,
     updateOnboarding
@@ -38,6 +39,7 @@ router.get('/me', getMe);
 router.get('/dashboard', getDashboard);
 router.get('/today-progress', getTodayProgress);
 router.get('/today-quest', getTodayQuest);
+router.get('/daily-performance', getDailyPerformance);
 router.put('/profile', updateProfile);
 router.put('/onboarding', updateOnboarding);
 router.put('/password', updatePassword);

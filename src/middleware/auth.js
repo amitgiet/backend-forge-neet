@@ -161,3 +161,5 @@ exports.optionalAuth = async (req, res, next) => {
 
     next();
 };
+
+exports.authenticateToken = exports.protect;

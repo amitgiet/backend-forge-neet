@@ -203,6 +203,7 @@ app.use(`/api/${API_VERSION}/activities`, require('./src/routes/userActivityRout
 app.use(`/api/${API_VERSION}/billing`, require('./src/routes/billingRoutes'));
 app.use(`/api/${API_VERSION}/marketing`, require('./src/routes/marketingRoutes'));
 app.use(`/api/${API_VERSION}/leaderboard`, require('./src/routes/leaderboardRoutes'));
+app.use(`/api/${API_VERSION}/sync`, require('./src/routes/syncRoutes'));
 
 // More routes will be added here
 // app.use(`/api/${API_VERSION}/questions`, require('./src/routes/questionRoutes'));

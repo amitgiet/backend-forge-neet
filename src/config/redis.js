@@ -28,6 +28,12 @@ class MemoryRedis {
 
   async set(key, value, ...args) {
     this.store.set(key, String(value));
+    if (args.length >= 2 && String(args[0]).toUpperCase() === 'EX') {
+      const seconds = parseInt(args[1], 10);
+      if (!Number.isNaN(seconds)) {
+        this.ttls.set(key, Date.now() + seconds * 1000);
+      }
+    }
     return 'OK';
   }
 
