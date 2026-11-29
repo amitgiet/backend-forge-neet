@@ -603,6 +603,8 @@ class FlashcardService {
             success: true,
             data: {
                 dailyDueCount: (formulaDue || 0) + (flashcardDue || 0),
+                formulaDueCount: formulaDue || 0,
+                flashcardDueCount: flashcardDue || 0,
                 dailyStreak: streak,
                 formulas: {
                     totalCards: 842,

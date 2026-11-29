@@ -20,6 +20,11 @@ const ALLOWED_MOCK_PDF_HOSTS = new Set([
     'res.cloudinary.com',
 ]);
 
+const isAllowedMockPdfHost = (hostname) => {
+    const host = String(hostname || '').toLowerCase();
+    return ALLOWED_MOCK_PDF_HOSTS.has(host) || host.endsWith('.r2.dev');
+};
+
 const isAllowedCloudinaryPath = (parsedUrl) => {
     // Tighten access: allow only this cloud + raw/upload PDFs (matches our TestSeries.json URLs)
     if (parsedUrl.hostname !== 'res.cloudinary.com') return true;
@@ -351,7 +356,7 @@ exports.proxyMockPdf = async (req, res, next) => {
             return next(new ErrorResponse('Only https URLs are allowed', 400));
         }
 
-        if (!ALLOWED_MOCK_PDF_HOSTS.has(parsed.hostname)) {
+        if (!isAllowedMockPdfHost(parsed.hostname)) {
             return next(new ErrorResponse('PDF host is not allowed', 403));
         }
 
@@ -371,8 +376,8 @@ exports.proxyMockPdf = async (req, res, next) => {
 
         res.removeHeader('X-Frame-Options');
         res.setHeader('Content-Security-Policy', `frame-ancestors ${allowedFrameAncestors.join(' ')};`);
-        res.setHeader('Content-Type', upstream.headers['content-type'] || 'application/pdf');
-        res.setHeader('Content-Disposition', upstream.headers['content-disposition'] || 'inline');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline');
         res.setHeader('Cache-Control', 'public, max-age=86400');
 
         return res.status(200).send(upstream.buffer);

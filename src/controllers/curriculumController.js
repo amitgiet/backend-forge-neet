@@ -217,6 +217,78 @@ exports.getAllChapters = async (req, res) => {
     }
 };
 
+const formatChapterDisplayTitle = (value = '') =>
+    String(value || '')
+        .replace(/\bWITH\s+VIDEOS?\b/gi, '')
+        .replace(/\bLECTURE\s+VIDEOS?\b/gi, 'LECTURE')
+        .replace(/\bVIDEOS?\b/gi, '')
+        .replace(/\bPYQ\s+PYQ\b/gi, 'PYQ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+const normalizeChapterMatchKey = (value = '') =>
+    String(value || '')
+        .toLowerCase()
+        .replace(/&/g, ' and ')
+        .replace(/prpoerties|promerties/g, 'properties')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((word) => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word))
+        .join(' ');
+
+exports.getChapterQbank = async (req, res) => {
+    try {
+        const { subject } = req.params;
+        const normalizedSubject = String(subject || '').toLowerCase();
+        const chapterName = String(req.query.chapterName || '').trim();
+
+        if (!VALID_SUBJECTS.includes(normalizedSubject)) {
+            return res.status(400).json({
+                success: false,
+                error: `Invalid subject. Must be one of: ${VALID_SUBJECTS.join(', ')}`,
+            });
+        }
+
+        if (!chapterName) {
+            return res.status(400).json({
+                success: false,
+                error: 'chapterName query parameter is required',
+            });
+        }
+
+        const targetKey = normalizeChapterMatchKey(chapterName);
+        if (!targetKey) {
+            return res.json({ success: true, chapterName, data: [] });
+        }
+
+        const docs = await ImportedCurriculum.find(
+            { subject: normalizedSubject, isHidden: { $ne: true } },
+            { _id: 1, order: 1, 'topics.topic': 1, 'topics.sub_topics.subTopic': 1 }
+        ).sort({ order: 1 }).lean();
+
+        const matches = [];
+        for (const doc of docs) {
+            for (const t of doc.topics || []) {
+                if (normalizeChapterMatchKey(t.topic) === targetKey) {
+                    matches.push({
+                        curriculumChapterId: doc._id,
+                        topic: t.topic,
+                        displayTitle: formatChapterDisplayTitle(doc._id),
+                        sub_topics: t.sub_topics || [],
+                    });
+                }
+            }
+        }
+
+        res.json({ success: true, chapterName, data: matches });
+    } catch (err) {
+        console.error('getChapterQbank error:', err);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+};
+
 exports.getTopicsByChapter = async (req, res) => {
     try {
         const { subject, chapterId } = req.params;

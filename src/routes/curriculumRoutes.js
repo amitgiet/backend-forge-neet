@@ -4,6 +4,7 @@ const { protect } = require('../middleware/auth');
 const {
     getSubjectList,
     getAllChapters,
+    getChapterQbank,
     getTopicsByChapter,
     getSubTopics,
     getQuestionsByUIDs,
@@ -34,6 +35,9 @@ router.post('/runs/:runId/submit', submitCurriculumRun);
 
 // List all chapters for a subject
 router.get('/:subject/chapters', getAllChapters);
+
+// Resolve Q-Bank topics for a chapter across all visible curriculum buckets
+router.get('/:subject/chapter-qbank', getChapterQbank);
 
 // Get topics (without UIDs) for a specific chapter
 router.get('/:subject/chapters/:chapterId/topics', getTopicsByChapter);

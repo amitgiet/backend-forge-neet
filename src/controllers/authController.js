@@ -86,7 +86,7 @@ exports.register = async (req, res, next) => {
             }],
             profile: {
                 class: userClass || 12,
-                preferredLanguage: preferredLanguage || 'hi'
+                preferredLanguage: preferredLanguage || 'en'
             }
         });
 
@@ -372,6 +372,34 @@ exports.logout = async (req, res, next) => {
         res.status(200).json({
             success: true,
             message: 'Logged out from all sessions',
+            data: {}
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+exports.deleteAccount = async (req, res, next) => {
+    try {
+        const userId = req.user?._id || req.user?.id;
+        if (!userId) {
+            return res.status(401).json({ success: false, error: 'Not authorized' });
+        }
+
+        await Token.deleteMany({ user: userId });
+        await User.findByIdAndDelete(userId);
+
+        res.cookie('token', 'none', {
+            expires: new Date(Date.now() + 10 * 1000),
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax',
+            path: '/'
+        });
+
+        res.status(200).json({
+            success: true,
+            message: 'Account deleted permanently',
             data: {}
         });
     } catch (error) {
@@ -1135,7 +1163,7 @@ exports.verifyOtpLogin = async (req, res, next) => {
                 }],
                 profile: {
                     class: 12,
-                    preferredLanguage: 'hi'
+                    preferredLanguage: 'en'
                 }
             });
         } else {
@@ -1188,7 +1216,7 @@ const sendTokenResponse = (user, statusCode, res) => {
                 subscription: user.subscription?.plan || 'free',
                 primaryExam: user.primaryExam,
                 profile: {
-                    preferredLanguage: user.profile?.preferredLanguage || 'hi'
+                    preferredLanguage: user.profile?.preferredLanguage || 'en'
                 },
                 onboardingCompleted: user.onboarding?.completed || false,
                 onboardingStep: user.onboarding?.currentStep || 1
@@ -1248,7 +1276,7 @@ exports.googleLogin = async (req, res, next) => {
                 }],
                 profile: {
                     class: 12,
-                    preferredLanguage: 'hi'
+                    preferredLanguage: 'en'
                 }
             });
         } else {

@@ -265,14 +265,18 @@ exports.updateCardProgress = async (req, res, next) => {
         const { status, isBookmarked, chapterTitle, topicTitle, quality } = req.body;
         const userId = req.user._id || req.user.id;
 
+        const effectiveQuality = quality !== undefined
+            ? quality
+            : (status === 'memorized' ? 5 : status === 'need_revision' ? 1 : undefined);
+
         let sm2Update = {};
-        if (quality !== undefined) {
+        if (effectiveQuality !== undefined) {
             const current = await FormulaProgress.findOne({ userId, cardId }).lean() || {
                 easeFactor: 2.5,
                 intervalDays: 0,
                 repetitions: 0
             };
-            sm2Update = sm2Service.calculateNextReview(current, quality);
+            sm2Update = sm2Service.calculateNextReview(current, effectiveQuality);
         }
 
         const progress = await FormulaProgress.findOneAndUpdate(
@@ -280,11 +284,11 @@ exports.updateCardProgress = async (req, res, next) => {
             {
                 userId,
                 cardId,
+                ...sm2Update,
                 ...(status !== undefined && { status }),
                 ...(isBookmarked !== undefined && { isBookmarked }),
                 ...(chapterTitle && { chapterTitle }),
                 ...(topicTitle && { topicTitle }),
-                ...sm2Update,
                 lastReviewedAt: new Date()
             },
             { new: true, upsert: true }

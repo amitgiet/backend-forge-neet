@@ -7,6 +7,7 @@ const {
     updateProfile,
     updatePassword,
     logout,
+    deleteAccount,
     addExam,
     getDashboard,
     getTodayProgress,
@@ -45,6 +46,7 @@ router.put('/onboarding', updateOnboarding);
 router.put('/password', updatePassword);
 router.get('/logout', logout);
 router.post('/logout', logout);
+router.delete('/account', deleteAccount);
 router.post('/exams', addExam);
 
 module.exports = router;
