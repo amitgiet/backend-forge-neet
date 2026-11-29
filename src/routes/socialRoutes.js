@@ -9,6 +9,7 @@ router.use(protect);
 router.get('/users/search', socialController.searchUsers);
 router.post('/friends/request', socialController.sendFriendRequest);
 router.post('/friends/accept/:friendId', socialController.acceptFriendRequest);
+router.post('/friends/decline/:friendId', socialController.declineFriendRequest);
 router.get('/friends', socialController.getFriends);
 router.get('/friends/requests', socialController.getFriendRequests);
 router.get('/friends/leaderboard', socialController.getFriendsLeaderboard);

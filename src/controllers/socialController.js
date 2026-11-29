@@ -3,6 +3,7 @@ const Chat = require('../models/Chat');
 const Message = require('../models/Message');
 const User = require('../models/User');
 const NotificationService = require('../../services/notificationService');
+const { isUserInChatRoom } = require('../services/socketService');
 
 // Search users by email, phone, or name
 exports.searchUsers = async (req, res) => {
@@ -71,7 +72,13 @@ exports.sendFriendRequest = async (req, res) => {
             friendId,
             'friend_request',
             '👤 New Friend Request!',
-            `${friend.userId.name || 'Someone'} sent you a friend request.`
+            `${friend.userId.name || 'Someone'} sent you a friend request.`,
+            null,
+            {
+                screen: '/(auth)/(tabs)/social',
+                params: { tab: 'requests' },
+                collapseTag: `friend_req_${userId}`
+            }
         ).catch(err => console.error('Push error:', err));
 
         res.status(201).json({ success: true, data: friend });
@@ -109,10 +116,42 @@ exports.acceptFriendRequest = async (req, res) => {
             friend.userId,
             'friend_accepted',
             '✅ Request Accepted!',
-            `${friend.friendId.name || 'Someone'} accepted your friend request.`
+            `${friend.friendId.name || 'Someone'} accepted your friend request.`,
+            null,
+            {
+                screen: '/(auth)/(tabs)/social',
+                params: { tab: 'friends' },
+                collapseTag: `friend_acc_${userId}`
+            }
         ).catch(err => console.error('Push error:', err));
 
         res.json({ success: true, data: friend });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// Decline friend request
+exports.declineFriendRequest = async (req, res) => {
+    try {
+        const userId = req.user._id || req.user.id;
+        const { friendId } = req.params;
+
+        const removed = await Friend.findOneAndDelete({
+            userId: friendId,
+            friendId: userId,
+            status: 'pending'
+        });
+
+        if (!removed) {
+            return res.status(404).json({ success: false, message: 'Friend request not found' });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: 'Friend request declined',
+            data: { friendId }
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -220,33 +259,60 @@ exports.getChats = async (req, res) => {
 // Send message
 exports.sendMessage = async (req, res) => {
     try {
-        const userId = req.user._id;
+        const userId = req.user._id || req.user.id;
         const { chatId, text } = req.body;
-        
+        const trimmedText = String(text || '').trim();
+
+        if (!trimmedText) {
+            return res.status(400).json({ success: false, message: 'Message text is required' });
+        }
+
+        const chat = await Chat.findOne({ _id: chatId, participants: userId });
+        if (!chat) {
+            return res.status(403).json({ success: false, message: 'Not authorized to send message to this chat' });
+        }
+
         const message = await Message.create({
             chatId,
             sender: userId,
-            text,
+            text: trimmedText,
             readBy: [{ userId, readAt: new Date() }]
         }).then(m => m.populate('sender', 'name email avatar _id'));
-        
+
         const updatedChat = await Chat.findByIdAndUpdate(chatId, {
             lastMessage: {
-                text,
+                text: trimmedText,
                 sender: userId,
                 timestamp: new Date()
             },
             updatedAt: new Date()
         }, { new: true });
 
+        const io = req.app?.get?.('io');
+        if (io) {
+            io.to(chatId.toString()).emit('new_message', message);
+        }
+
         if (updatedChat && updatedChat.participants) {
+            const sanitizedPreview = trimmedText.replace(/[\x00-\x1F\x7F]/g, ' ').trim();
+            const preview = sanitizedPreview.length > 50
+                ? `${sanitizedPreview.substring(0, 50)}...`
+                : sanitizedPreview;
+
             updatedChat.participants.forEach(pId => {
-                if (String(pId) !== String(userId)) {
+                if (String(pId) !== String(userId) && !isUserInChatRoom(io, chatId, pId)) {
                     NotificationService.sendEventNotification(
                         pId,
                         'new_message',
                         updatedChat.type === 'group' ? `💬 ${updatedChat.name || 'Group Chat'}` : '💬 New Message',
-                        `${message.sender.name}: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`
+                        `${message.sender?.name || 'Someone'}: ${preview}`,
+                        null,
+                        {
+                            screen: '/(auth)/social/[chatId]',
+                            params: { chatId: String(chatId) },
+                            collapseTag: `chat_${chatId}`,
+                            cooldownMinutes: 2
+                        }
                     ).catch(err => console.error('Push error:', err));
                 }
             });
@@ -261,15 +327,21 @@ exports.sendMessage = async (req, res) => {
 // Get messages
 exports.getMessages = async (req, res) => {
     try {
+        const userId = req.user._id || req.user.id;
         const { chatId } = req.params;
         const { limit = 50, skip = 0 } = req.query;
-        
+
+        const chat = await Chat.findOne({ _id: chatId, participants: userId });
+        if (!chat) {
+            return res.status(403).json({ success: false, message: 'Not authorized to view this chat' });
+        }
+
         const messages = await Message.find({ chatId, isDeleted: false })
             .populate('sender', 'name email avatar _id')
             .sort({ createdAt: -1 })
             .limit(parseInt(limit))
             .skip(parseInt(skip));
-        
+
         res.json({ success: true, data: messages.reverse() });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

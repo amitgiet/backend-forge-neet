@@ -1,5 +1,23 @@
 const jwt = require('jsonwebtoken');
 const redisClient = require('../config/redis');
+const NotificationService = require('../../services/notificationService');
+
+const isUserInChatRoom = (io, chatId, userId) => {
+  if (!io || !chatId || !userId) return false;
+  const room = io.sockets?.adapter?.rooms?.get(String(chatId));
+  if (!room || room.size === 0) return false;
+  const targetId = String(userId);
+  const sockets = io.sockets?.sockets;
+  if (!sockets) return false;
+
+  for (const socketId of room) {
+    const sock = typeof sockets.get === 'function' ? sockets.get(socketId) : sockets[socketId];
+    if (sock && String(sock.userId || '') === targetId) {
+      return true;
+    }
+  }
+  return false;
+};
 
 class SocketService {
   constructor(io) {
@@ -58,6 +76,24 @@ class SocketService {
             socket.join(matchRoom);
             this.io.to(`user_${opponentId}`).emit('match_found', { matchRoom, opponentId: currentUserId });
             socket.emit('match_found', { matchRoom, opponentId });
+
+            const opponentRoom = this.io.sockets?.adapter?.rooms?.get(`user_${opponentId}`);
+            const hasActiveSocket = this.isUserConnected(opponentId) || Boolean(opponentRoom && opponentRoom.size > 0);
+            if (!hasActiveSocket) {
+              NotificationService.sendEventNotification(
+                opponentId,
+                'duel_challenge_invite',
+                '⚔️ Duel Challenge!',
+                'A peer challenged you to a 1v1 NEET duel. Tap to join!',
+                null,
+                {
+                  screen: '/(auth)/practice/start',
+                  params: { matchRoom },
+                  collapseTag: `duel_${matchRoom}`,
+                  ttlSeconds: 60
+                }
+              ).catch(() => {});
+            }
           } else {
             await redisClient.sadd('matchmaking:pool', currentUserId);
             socket.join(`user_${currentUserId}`);
@@ -83,35 +119,69 @@ class SocketService {
         });
       });
 
-      socket.on('join_chat', (chatId) => {
-        const chatIdStr = chatId.toString();
-        socket.join(chatIdStr);
-        socket.to(chatIdStr).emit('user_online', { userId: socket.userId });
+      socket.on('join_chat', async (chatId) => {
+        try {
+          if (!socket.userId || !chatId) {
+            socket.emit('error', { message: 'Not authorized for this chat' });
+            return;
+          }
+
+          const Chat = require('../models/Chat');
+          const isMember = await Chat.exists({ _id: chatId, participants: socket.userId });
+          if (!isMember) {
+            socket.emit('error', { message: 'Not authorized for this chat' });
+            return;
+          }
+
+          const chatIdStr = chatId.toString();
+          socket.join(chatIdStr);
+          socket.to(chatIdStr).emit('user_online', { userId: socket.userId });
+        } catch (error) {
+          socket.emit('error', { message: 'Not authorized for this chat' });
+        }
       });
 
       socket.on('leave_chat', (chatId) => {
+        if (!chatId) return;
         const chatIdStr = chatId.toString();
         socket.leave(chatIdStr);
       });
 
       socket.on('send_message', async (data) => {
         try {
-          const { chatId, text } = data;
+          const chatId = data?.chatId;
+          const trimmedText = String(data?.text || '').trim();
           const currentUserId = socket.userId;
+
+          if (!currentUserId || !chatId) {
+            socket.emit('error', { message: 'Not authorized for this chat' });
+            return;
+          }
+
+          if (!trimmedText) {
+            socket.emit('error', { message: 'Message text is required' });
+            return;
+          }
 
           const Message = require('../models/Message');
           const Chat = require('../models/Chat');
 
+          const isMember = await Chat.exists({ _id: chatId, participants: currentUserId });
+          if (!isMember) {
+            socket.emit('error', { message: 'Not authorized for this chat' });
+            return;
+          }
+
           const message = await Message.create({
             chatId,
             sender: currentUserId,
-            text,
+            text: trimmedText,
             readBy: [{ userId: currentUserId, readAt: new Date() }]
           }).then(m => m.populate('sender', 'name email avatar _id'));
 
           await Chat.findByIdAndUpdate(chatId, {
             lastMessage: {
-              text,
+              text: trimmedText,
               sender: currentUserId,
               timestamp: new Date()
             },
@@ -217,5 +287,7 @@ function socketServiceFactory(io) {
 SocketService.prototype.constructor = socketServiceFactory;
 Object.setPrototypeOf(socketServiceFactory, SocketService);
 socketServiceFactory.prototype = SocketService.prototype;
+socketServiceFactory.isUserInChatRoom = isUserInChatRoom;
 
 module.exports = socketServiceFactory;
+module.exports.isUserInChatRoom = isUserInChatRoom;

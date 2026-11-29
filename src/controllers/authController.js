@@ -349,10 +349,16 @@ exports.updatePassword = async (req, res, next) => {
 // @access  Private
 exports.logout = async (req, res, next) => {
     try {
-        if (req.user?._id || req.user?.id) {
-            await User.findByIdAndUpdate(req.user._id || req.user.id, {
+        const userId = req.user?._id || req.user?.id;
+        if (userId) {
+            await User.findByIdAndUpdate(userId, {
                 $inc: { tokenVersion: 1 }
             });
+        }
+
+        const rawToken = typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim() : '';
+        if (rawToken && userId) {
+            await Token.deleteOne({ user: userId, fcmToken: rawToken });
         }
 
         res.cookie('token', 'none', {

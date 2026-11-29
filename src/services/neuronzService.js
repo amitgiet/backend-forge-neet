@@ -7,6 +7,56 @@ const User = require('../models/User');
 const ImportedSubtopicAttempt = require('../models/ImportedSubtopicAttempt');
 const mongoose = require('mongoose');
 
+const escapeRegex = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const toUserObjectId = (userId) =>
+    mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(userId) : userId;
+
+const normalizeQuizItems = (quizzes = []) =>
+    quizzes
+        .filter((q) => q && q.question && Array.isArray(q.options) && q.options.length > 0)
+        .map((q) => ({
+            question: String(q.question),
+            options: q.options.map((opt) => String(opt)),
+            correctAnswer: Number.isFinite(Number(q.correctAnswer)) ? Number(q.correctAnswer) : 0,
+            explanation: String(q.explanation || ''),
+        }));
+
+const buildFallbackMicroQuizzes = (line) => {
+    const snippet = String(line?.ncertText || '').trim();
+    const subjectLabel = String(line?.subject || 'NCERT').toUpperCase();
+    const classNum = line?.class || 11;
+    const chapterNum = line?.chapter || 1;
+    const primaryTag = Array.isArray(line?.conceptTags) && line.conceptTags[0]
+        ? String(line.conceptTags[0])
+        : `Class ${classNum} Chapter ${chapterNum}`;
+
+    return [
+        {
+            question: `Which NCERT statement accurately describes ${primaryTag} (${subjectLabel})?`,
+            options: [
+                snippet,
+                `${primaryTag} is unrelated to ${subjectLabel} Class ${classNum} NCERT curriculum.`,
+                `None of the properties of ${primaryTag} apply under standard conditions.`,
+                `${primaryTag} is excluded from NCERT Class ${classNum} Chapter ${chapterNum}.`,
+            ],
+            correctAnswer: 0,
+            explanation: `Directly stated in NCERT (${subjectLabel}, Class ${classNum}, Chapter ${chapterNum}): "${snippet}"`,
+        },
+        {
+            question: `Concept verification: According to NCERT Class ${classNum} Chapter ${chapterNum}, "${snippet}"`,
+            options: [
+                'This statement is directly supported by NCERT.',
+                'This statement contradicts fundamental NCERT concepts.',
+                'This applies only outside standard scientific systems.',
+                'This statement is not part of the NCERT syllabus.',
+            ],
+            correctAnswer: 0,
+            explanation: `Verified against NCERT (${subjectLabel}, Class ${classNum}, Chapter ${chapterNum}).`,
+        },
+    ];
+};
+
 /**
  * NeuronZ Spaced Repetition Service (Question-Based)
  *
@@ -407,34 +457,292 @@ class NeuronzService {
         }
     }
 
+    static _buildTopicFilters(subject, topic) {
+        const normalizedSubject = String(subject || '').trim().toLowerCase();
+        const trimmedTopic = String(topic || '').trim();
+        const topicRegex = new RegExp(escapeRegex(trimmedTopic), 'i');
+
+        return {
+            lineFilter: {
+                subject: normalizedSubject,
+                isActive: true,
+                $or: [
+                    { conceptTags: topicRegex },
+                    { ncertText: topicRegex },
+                ],
+            },
+            questionFilter: {
+                subject: normalizedSubject,
+                isActive: true,
+                $or: [
+                    { topic: topicRegex },
+                    { subTopic: topicRegex },
+                    { source: topicRegex },
+                    { tags: topicRegex },
+                ],
+            },
+        };
+    }
+
+    static async _enrollLinesAndQuestions(userId, lines = [], questions = []) {
+        const userObjId = toUserObjectId(userId);
+        const nextRevision = new Date(Date.now() + 24 * 3600000);
+
+        if (lines.length > 0) {
+            const lineOps = lines.map((line) => {
+                const resolvedLineId = String(line.lineId || line._id);
+                return {
+                    updateOne: {
+                        filter: { userId: userObjId, lineId: resolvedLineId },
+                        update: {
+                            $setOnInsert: {
+                                userId: userObjId,
+                                lineId: resolvedLineId,
+                                level: 1,
+                                nextRevision,
+                                totalSessions: 0,
+                                totalQuizzesSolved: 0,
+                                totalCorrectAnswers: 0,
+                                overallAccuracy: 0,
+                                streak: 0,
+                                isMastered: false,
+                            },
+                        },
+                        upsert: true,
+                    },
+                };
+            });
+            await UserLine.bulkWrite(lineOps, { ordered: false });
+        }
+
+        if (questions.length > 0) {
+            const questionOps = questions.map((q) => ({
+                updateOne: {
+                    filter: { userId: userObjId, questionId: String(q.questionId) },
+                    update: {
+                        $setOnInsert: {
+                            userId: userObjId,
+                            questionId: String(q.questionId),
+                            source: {
+                                subject: q.subject || null,
+                                chapterId: q.chapterId || null,
+                                topic: q.topic || null,
+                                subTopic: q.subTopic || null,
+                            },
+                            level: 1,
+                            nextRevision,
+                            lastReviewed: null,
+                            streak: 0,
+                            totalAttempts: 0,
+                            correctAttempts: 0,
+                            isMastered: false,
+                            userHistory: [],
+                        },
+                    },
+                    upsert: true,
+                },
+            }));
+            await UserQuestion.bulkWrite(questionOps, { ordered: false });
+        }
+
+        const lineCount = lines.length;
+        const questionCount = questions.length;
+        return {
+            trackedCount: lineCount + questionCount,
+            lineCount,
+            questionCount,
+        };
+    }
+
+    static async getTopicAvailability(subject, topic) {
+        const trimmedSubject = String(subject || '').trim();
+        const trimmedTopic = String(topic || '').trim();
+        if (!trimmedSubject || !trimmedTopic) {
+            return { available: false, mappedLineCount: 0 };
+        }
+
+        const { lineFilter, questionFilter } = this._buildTopicFilters(trimmedSubject, trimmedTopic);
+        const [lineCount, questionCount] = await Promise.all([
+            NCERTLine.countDocuments(lineFilter),
+            ImportedQuestion.countDocuments(questionFilter),
+        ]);
+
+        const mappedLineCount = lineCount + questionCount;
+        return {
+            available: mappedLineCount > 0,
+            mappedLineCount,
+        };
+    }
+
+    static async trackBySubjectAndTopic(userId, subject, topic) {
+        const trimmedSubject = String(subject || '').trim();
+        const trimmedTopic = String(topic || '').trim();
+        if (!trimmedSubject || !trimmedTopic) {
+            return { trackedCount: 0, lineCount: 0, questionCount: 0 };
+        }
+
+        const { lineFilter, questionFilter } = this._buildTopicFilters(trimmedSubject, trimmedTopic);
+        const [lines, questions] = await Promise.all([
+            NCERTLine.find(lineFilter).select('_id lineId').lean(),
+            ImportedQuestion.find(questionFilter).select('questionId subject chapterId topic subTopic').lean(),
+        ]);
+
+        return this._enrollLinesAndQuestions(userId, lines, questions);
+    }
+
+    static async trackChapter(userId, chapterIdentifier) {
+        const identifier = String(chapterIdentifier || '').trim();
+        if (!identifier) {
+            return { trackedCount: 0, lineCount: 0, questionCount: 0 };
+        }
+
+        const orClauses = [{ chapterId: identifier.toLowerCase() }, { chapterId: identifier }];
+        if (mongoose.Types.ObjectId.isValid(identifier)) {
+            orClauses.push({ _id: new mongoose.Types.ObjectId(identifier) });
+        }
+
+        const chapter = await Chapter.findOne({ $or: orClauses }).lean();
+        if (!chapter) {
+            return { trackedCount: 0, lineCount: 0, questionCount: 0 };
+        }
+
+        const hasChapterNum = chapter.ncert?.chapterNumber !== undefined && chapter.ncert?.chapterNumber !== null;
+        const lineFilter = hasChapterNum
+            ? {
+                subject: String(chapter.subject || '').toLowerCase(),
+                chapter: chapter.ncert.chapterNumber,
+                isActive: true,
+                ...(chapter.ncert?.class !== undefined && chapter.ncert?.class !== null
+                    ? { class: chapter.ncert.class }
+                    : {}),
+            }
+            : null;
+
+        const chapterIds = [chapter.chapterId, chapter._id ? String(chapter._id) : null].filter(Boolean);
+        const [lines, questions] = await Promise.all([
+            lineFilter ? NCERTLine.find(lineFilter).select('_id lineId').lean() : Promise.resolve([]),
+            chapterIds.length > 0
+                ? ImportedQuestion.find({ chapterId: { $in: chapterIds }, isActive: true })
+                    .select('questionId subject chapterId topic subTopic')
+                    .lean()
+                : Promise.resolve([]),
+        ]);
+
+        return this._enrollLinesAndQuestions(userId, lines, questions);
+    }
+
+    static async generateMicroQuizzes(lineId) {
+        const trimmedLineId = String(lineId || '').trim();
+        if (!trimmedLineId) return null;
+
+        const lineQuery = mongoose.Types.ObjectId.isValid(trimmedLineId)
+            ? { $or: [{ _id: trimmedLineId }, { lineId: trimmedLineId }] }
+            : { lineId: trimmedLineId };
+
+        const line = await NCERTLine.findOne(lineQuery);
+        if (!line) return null;
+
+        if (Array.isArray(line.generatedQuizzes) && line.generatedQuizzes.length > 0) {
+            return normalizeQuizItems(line.generatedQuizzes);
+        }
+
+        let generated = null;
+        try {
+            const GeminiService = require('./geminiService');
+            const gemini = typeof GeminiService === 'function' ? new GeminiService() : GeminiService;
+            if (gemini && typeof gemini.generateMicroQuizzes === 'function') {
+                const aiQuizzes = await gemini.generateMicroQuizzes({
+                    ncertText: line.ncertText,
+                    subject: line.subject,
+                    class: line.class,
+                    chapter: line.chapter,
+                });
+                const normalized = Array.isArray(aiQuizzes) ? normalizeQuizItems(aiQuizzes) : [];
+                if (normalized.length > 0) {
+                    generated = normalized;
+                }
+            }
+        } catch (err) {
+            console.warn('[NeuronzService] Micro-quiz generation fallback:', err.message);
+        }
+
+        const quizzes = generated || buildFallbackMicroQuizzes(line);
+        line.generatedQuizzes = quizzes;
+        if (typeof line.save === 'function') {
+            await line.save();
+        }
+        return quizzes;
+    }
+
     /**
      * Ingests NCERT line reading session items into the NeuronZ queue.
      */
-    static async processLineSession(userId, lineIds, sessionData = {}) {
-        const rawIds = Array.isArray(lineIds) ? lineIds : (lineIds ? [lineIds] : []);
-        if (rawIds.length === 0) return { enrolled: 0 };
+    static async processLineSession(userId, lineIdOrArray, sessionDataOrCorrect = {}, totalQuizzesArg, timeSpentArg) {
+        const rawIds = Array.isArray(lineIdOrArray)
+            ? lineIdOrArray.map((id) => String(id).trim()).filter(Boolean)
+            : (lineIdOrArray ? [String(lineIdOrArray).trim()].filter(Boolean) : []);
+        if (rawIds.length === 0) return { enrolled: 0, processedCount: 0, updatedLines: [] };
 
-        const bulkOps = rawIds.map(lineId => {
+        const isPositional = typeof sessionDataOrCorrect === 'number';
+        const sessionData = isPositional
+            ? {}
+            : (sessionDataOrCorrect && typeof sessionDataOrCorrect === 'object' ? sessionDataOrCorrect : {});
+
+        const rawTotal = isPositional
+            ? Number(totalQuizzesArg)
+            : Number(
+                sessionData.totalQuizzes !== undefined
+                    ? sessionData.totalQuizzes
+                    : (Array.isArray(sessionData.review) && sessionData.review.length > 0 ? sessionData.review.length : 4)
+            );
+        const totalQuizzes = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 4;
+
+        const rawCorrect = isPositional ? sessionDataOrCorrect : Number(sessionData.correctAnswers ?? 0);
+        const correctAnswers = Number.isFinite(rawCorrect)
+            ? Math.max(0, Math.min(totalQuizzes, rawCorrect))
+            : 0;
+
+        const rawTime = isPositional ? Number(timeSpentArg ?? 0) : Number(sessionData.timeSpent ?? 0);
+        const timeSpent = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+
+        const userObjId = toUserObjectId(userId);
+        const updatedLines = [];
+        for (const id of rawIds) {
+            const userLine = await UserLine.createOrUpdate(userObjId, id, correctAnswers, totalQuizzes, timeSpent);
+            if (userLine) updatedLines.push(userLine);
+        }
+
+        const bulkOps = rawIds.map((lineId) => {
             const qId = String(lineId).startsWith('line_') ? String(lineId) : `line_${lineId}`;
             return {
                 updateOne: {
-                    filter: { userId, questionId: qId },
+                    filter: { userId: userObjId, questionId: qId },
                     update: {
                         $setOnInsert: {
-                            userId,
+                            userId: userObjId,
                             questionId: qId,
                             level: 1,
-                            nextRevision: new Date(Date.now() + 24 * 3600000), // L1: 24h
-                            source: (typeof sessionData === 'object' && sessionData.source) ? sessionData.source : {}
-                        }
+                            nextRevision: new Date(Date.now() + 24 * 3600000),
+                            source: sessionData.source || {},
+                        },
                     },
-                    upsert: true
-                }
+                    upsert: true,
+                },
             };
         });
 
         const result = await UserQuestion.bulkWrite(bulkOps, { ordered: false });
-        return { enrolled: result.upsertedCount || 0 };
+        await this.updateUserDailyProgress(userObjId, correctAnswers, totalQuizzes);
+
+        const primaryLine = updatedLines[0] || null;
+        return {
+            enrolled: result?.upsertedCount || 0,
+            processedCount: rawIds.length,
+            level: primaryLine?.level ?? 1,
+            nextRevision: primaryLine?.nextRevision ?? null,
+            accuracy: Math.round((correctAnswers / totalQuizzes) * 100),
+            updatedLines,
+        };
     }
 
     /**

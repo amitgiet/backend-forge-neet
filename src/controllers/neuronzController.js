@@ -212,3 +212,115 @@ exports.getTopicSummary = async (req, res, next) => {
         next(new ErrorResponse(error.message, 500));
     }
 };
+
+exports.getTopicAvailability = async (req, res, next) => {
+    try {
+        const subject = String(req.query?.subject || '').trim();
+        const topic = String(req.query?.topic || '').trim();
+        if (!subject || !topic) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please select subject and topic',
+            });
+        }
+        const data = await NeuronzService.getTopicAvailability(subject, topic);
+        return res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(new ErrorResponse(error.message, 500));
+    }
+};
+
+exports.trackBySubjectAndTopic = async (req, res, next) => {
+    try {
+        const userId = req.user._id || req.user.id;
+        const subject = String(req.body?.subject || '').trim();
+        const topic = String(req.body?.topic || '').trim();
+        if (!subject || !topic) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please select subject and topic',
+            });
+        }
+        const result = await NeuronzService.trackBySubjectAndTopic(userId, subject, topic);
+        if (!result || result.trackedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'No mapped NCERT lines/questions yet for this topic.',
+            });
+        }
+        return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+        next(new ErrorResponse(error.message, 500));
+    }
+};
+
+exports.trackChapter = async (req, res, next) => {
+    try {
+        const userId = req.user._id || req.user.id;
+        const chapterId = String(req.body?.chapterId || '').trim();
+        if (!chapterId) {
+            return res.status(400).json({
+                success: false,
+                message: 'Chapter ID is required',
+            });
+        }
+        const result = await NeuronzService.trackChapter(userId, chapterId);
+        if (!result || result.trackedCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'No mapped NCERT lines/questions yet for this chapter.',
+            });
+        }
+        return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+        next(new ErrorResponse(error.message, 500));
+    }
+};
+
+exports.generateMicroQuizzes = async (req, res, next) => {
+    try {
+        const lineId = String(req.params?.lineId || '').trim();
+        if (!lineId) {
+            return res.status(400).json({
+                success: false,
+                message: 'lineId is required',
+            });
+        }
+        const quizzes = await NeuronzService.generateMicroQuizzes(lineId);
+        if (!quizzes) {
+            return res.status(404).json({
+                success: false,
+                message: 'NCERT line not found',
+            });
+        }
+        return res.status(200).json({ success: true, data: quizzes });
+    } catch (error) {
+        next(new ErrorResponse(error.message, 500));
+    }
+};
+
+exports.processLineSession = async (req, res, next) => {
+    try {
+        const userId = req.user._id || req.user.id;
+        const rawLineId = req.body?.lineId;
+        const lineId = Array.isArray(rawLineId)
+            ? rawLineId.map((id) => String(id).trim()).filter(Boolean)
+            : String(rawLineId || '').trim();
+        if (!lineId || (Array.isArray(lineId) && lineId.length === 0)) {
+            return res.status(400).json({
+                success: false,
+                message: 'lineId is required',
+            });
+        }
+        const { correctAnswers = 0, totalQuizzes = 4, timeSpent = 0, review = [] } = req.body || {};
+        const result = await NeuronzService.processLineSession(userId, lineId, {
+            correctAnswers,
+            totalQuizzes,
+            timeSpent,
+            review,
+        });
+        return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+        next(new ErrorResponse(error.message, 500));
+    }
+};

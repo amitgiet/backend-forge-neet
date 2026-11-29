@@ -1,6 +1,19 @@
 const jwt = require('jsonwebtoken');
+
+jest.mock('../../src/models/Chat', () => ({
+  exists: jest.fn(),
+  findByIdAndUpdate: jest.fn()
+}));
+
+jest.mock('../../src/models/Message', () => ({
+  create: jest.fn(),
+  updateMany: jest.fn()
+}));
+
 const socketServiceFactory = require('../../src/services/socketService');
 const redisClient = require('../../src/config/redis');
+const Chat = require('../../src/models/Chat');
+const Message = require('../../src/models/Message');
 
 describe('Socket.IO Gateway & Authentication Handshake', () => {
   const JWT_SECRET = process.env.JWT_SECRET || 'testsecret123456789012345678901234';
@@ -166,5 +179,101 @@ describe('Socket.IO Gateway & Authentication Handshake', () => {
       isCorrect: false,
       scoreIncrement: -1
     }));
+  });
+
+  it('allows authorized chat participant to join_chat and blocks non-participants', async () => {
+    jest.clearAllMocks();
+    socketServiceFactory(mockIo);
+
+    const registeredEvents = {};
+    const mockTo = { emit: jest.fn() };
+    const mockSocket = {
+      id: 'socket_chat_1',
+      userId: 'user_member_1',
+      user: { id: 'user_member_1' },
+      join: jest.fn(),
+      emit: jest.fn(),
+      to: jest.fn().mockReturnValue(mockTo),
+      on: jest.fn((event, cb) => {
+        registeredEvents[event] = cb;
+      })
+    };
+
+    connectionHandler(mockSocket);
+    mockSocket.join.mockClear();
+
+    Chat.exists.mockResolvedValueOnce(null);
+    await registeredEvents['join_chat']('chat_999');
+
+    expect(Chat.exists).toHaveBeenCalledWith({ _id: 'chat_999', participants: 'user_member_1' });
+    expect(mockSocket.join).not.toHaveBeenCalled();
+    expect(mockSocket.emit).toHaveBeenCalledWith('error', { message: 'Not authorized for this chat' });
+
+    Chat.exists.mockResolvedValueOnce({ _id: 'chat_101' });
+    await registeredEvents['join_chat']('chat_101');
+
+    expect(Chat.exists).toHaveBeenCalledWith({ _id: 'chat_101', participants: 'user_member_1' });
+    expect(mockSocket.join).toHaveBeenCalledWith('chat_101');
+    expect(mockSocket.to).toHaveBeenCalledWith('chat_101');
+    expect(mockTo.emit).toHaveBeenCalledWith('user_online', { userId: 'user_member_1' });
+  });
+
+  it('rejects blank or non-participant send_message events and trims valid messages', async () => {
+    jest.clearAllMocks();
+    socketServiceFactory(mockIo);
+
+    const registeredEvents = {};
+    const mockSocket = {
+      id: 'socket_chat_2',
+      userId: 'user_member_2',
+      user: { id: 'user_member_2' },
+      join: jest.fn(),
+      emit: jest.fn(),
+      to: jest.fn().mockReturnThis(),
+      on: jest.fn((event, cb) => {
+        registeredEvents[event] = cb;
+      })
+    };
+
+    connectionHandler(mockSocket);
+
+    await registeredEvents['send_message']({ chatId: 'chat_101', text: '   ' });
+    expect(mockSocket.emit).toHaveBeenCalledWith('error', { message: 'Message text is required' });
+    expect(Message.create).not.toHaveBeenCalled();
+    expect(mockIo.to).not.toHaveBeenCalled();
+
+    Chat.exists.mockResolvedValueOnce(null);
+    await registeredEvents['send_message']({ chatId: 'chat_999', text: 'Hello' });
+    expect(mockSocket.emit).toHaveBeenCalledWith('error', { message: 'Not authorized for this chat' });
+    expect(Message.create).not.toHaveBeenCalled();
+    expect(mockIo.to).not.toHaveBeenCalled();
+
+    const populatedMessage = {
+      _id: 'msg_1',
+      chatId: 'chat_101',
+      text: 'Hello team',
+      sender: { _id: 'user_member_2', name: 'Asha' }
+    };
+    Chat.exists.mockResolvedValueOnce({ _id: 'chat_101' });
+    Message.create.mockResolvedValueOnce({
+      populate: jest.fn().mockResolvedValue(populatedMessage)
+    });
+    Chat.findByIdAndUpdate.mockResolvedValueOnce({ _id: 'chat_101' });
+
+    await registeredEvents['send_message']({ chatId: 'chat_101', text: '  Hello team  ' });
+
+    expect(Message.create).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: 'chat_101',
+      sender: 'user_member_2',
+      text: 'Hello team'
+    }));
+    expect(Chat.findByIdAndUpdate).toHaveBeenCalledWith(
+      'chat_101',
+      expect.objectContaining({
+        lastMessage: expect.objectContaining({ text: 'Hello team', sender: 'user_member_2' })
+      })
+    );
+    expect(mockIo.to).toHaveBeenCalledWith('chat_101');
+    expect(mockIo.emit).toHaveBeenCalledWith('new_message', populatedMessage);
   });
 });

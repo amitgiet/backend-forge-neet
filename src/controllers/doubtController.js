@@ -206,23 +206,38 @@ exports.upvoteDoubt = exports.toggleDoubtUpvote = async (req, res, next) => {
 // ── Add answer ────────────────────────────────────────────────────────────────
 exports.addAnswer = async (req, res) => {
     try {
-        const { body, imageUrl } = req.body;
-        if (!body?.trim()) return res.status(400).json({ success: false, error: 'Answer body is required' });
+        const uid = String(req.user?.id || req.user?._id || '');
+        const { body, imageUrl } = req.body || {};
+        if (typeof body !== 'string' || !body.trim()) {
+            return res.status(400).json({ success: false, error: 'Answer body is required' });
+        }
 
         const doubt = await Doubt.findById(req.params.id);
         if (!doubt || doubt.isHidden) return res.status(404).json({ success: false, error: 'Doubt not found' });
 
-        doubt.answers.push({ userId: req.user.id, body: body.trim(), imageUrl: imageUrl || '' });
+        doubt.answers.push({ userId: uid, body: body.trim(), imageUrl: imageUrl || '' });
         await doubt.save();
 
-        const newAnswer = doubt.answers[doubt.answers.length - 1];
+        if (typeof doubt.populate === 'function') {
+            await doubt.populate('answers.userId', 'name avatar');
+        }
 
-        if (String(doubt.userId) !== String(req.user.id)) {
+        const newAnswer = doubt.answers[doubt.answers.length - 1];
+        const doubtAuthorId = String(doubt.userId?._id || doubt.userId || '');
+
+        if (doubtAuthorId !== uid) {
             NotificationService.sendEventNotification(
-                doubt.userId,
+                doubt.userId?._id || doubt.userId,
                 'doubt_answered',
                 '💬 New Answer to your Doubt!',
-                `${req.user.name || 'Someone'} posted an answer to your doubt. Check it out!`
+                `${req.user?.name || 'Someone'} posted an answer to your doubt. Check it out!`,
+                null,
+                {
+                    screen: '/(auth)/doubts/[id]',
+                    params: { id: String(doubt._id) },
+                    collapseTag: `doubt_${doubt._id}`,
+                    cooldownMinutes: 5
+                }
             ).catch(err => console.error('Push error:', err));
         }
 
@@ -264,31 +279,39 @@ exports.toggleAnswerUpvote = async (req, res) => {
 // ── Accept answer (owner) ─────────────────────────────────────────────────────
 exports.acceptAnswer = async (req, res) => {
     try {
+        const uid = String(req.user?.id || req.user?._id || '');
         const doubt = await Doubt.findById(req.params.id);
         if (!doubt) return res.status(404).json({ success: false, error: 'Doubt not found' });
-        if (String(doubt.userId) !== String(req.user.id)) {
+        const doubtAuthorId = String(doubt.userId?._id || doubt.userId || '');
+        if (!uid || doubtAuthorId !== uid) {
             return res.status(403).json({ success: false, error: 'Only the doubt author can accept an answer' });
         }
 
-        // Clear previous accepted answer
-        doubt.answers.forEach((a) => { a.isAccepted = false; });
         const answer = doubt.answers.id(req.params.aid);
         if (!answer) return res.status(404).json({ success: false, error: 'Answer not found' });
 
+        doubt.answers.forEach((a) => { a.isAccepted = false; });
         answer.isAccepted = true;
         doubt.isResolved = true;
         await doubt.save();
 
-        if (String(req.user.id) !== String(answer.userId)) {
+        const answerAuthorId = String(answer.userId?._id || answer.userId || '');
+        if (answerAuthorId !== uid) {
             NotificationService.sendEventNotification(
-                answer.userId,
+                answer.userId?._id || answer.userId,
                 'answer_accepted',
                 '✅ Answer Accepted!',
-                `Your answer was accepted by the author of a doubt. Great job!`
+                `Your answer was accepted by the author of a doubt. Great job!`,
+                null,
+                {
+                    screen: '/(auth)/doubts/[id]',
+                    params: { id: String(doubt._id) },
+                    collapseTag: `doubt_accept_${doubt._id}`
+                }
             ).catch(err => console.error('Push error:', err));
         }
 
-        res.json({ success: true, data: { answerId: answer._id, isResolved: true } });
+        res.status(200).json({ success: true, data: { answerId: answer._id, isResolved: true } });
     } catch (err) {
         console.error('acceptAnswer error:', err);
         res.status(500).json({ success: false, error: 'Server error' });
@@ -311,7 +334,13 @@ exports.verifyAnswer = async (req, res) => {
                 answer.userId,
                 'answer_verified',
                 '🎓 Educator Verified',
-                `An educator verified your answer. Well done!`
+                `An educator verified your answer. Well done!`,
+                null,
+                {
+                    screen: '/(auth)/doubts/[id]',
+                    params: { id: String(doubt._id) },
+                    collapseTag: `doubt_verify_${doubt._id}`
+                }
             ).catch(err => console.error('Push error:', err));
         }
 
@@ -325,15 +354,17 @@ exports.verifyAnswer = async (req, res) => {
 // ── Resolve doubt (owner) ─────────────────────────────────────────────────────
 exports.resolveDoubt = async (req, res) => {
     try {
+        const uid = String(req.user?.id || req.user?._id || '');
         const doubt = await Doubt.findById(req.params.id);
         if (!doubt) return res.status(404).json({ success: false, error: 'Doubt not found' });
-        if (String(doubt.userId) !== String(req.user.id)) {
+        const doubtAuthorId = String(doubt.userId?._id || doubt.userId || '');
+        if (!uid || doubtAuthorId !== uid) {
             return res.status(403).json({ success: false, error: 'Not authorized' });
         }
 
         doubt.isResolved = !doubt.isResolved;
         await doubt.save();
-        res.json({ success: true, data: { isResolved: doubt.isResolved } });
+        res.status(200).json({ success: true, data: { isResolved: doubt.isResolved } });
     } catch (err) {
         console.error('resolveDoubt error:', err);
         res.status(500).json({ success: false, error: 'Server error' });

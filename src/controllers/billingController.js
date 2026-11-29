@@ -13,9 +13,18 @@ const PLAN_CODE = 'PRO_MONTHLY';
 // @access  Private
 exports.initiateCheckout = async (req, res, next) => {
     try {
-        const userId = req.user._id;
+        const keyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+        if (!keyId) {
+            return res.status(500).json({
+                success: false,
+                message: 'Payment gateway not configured'
+            });
+        }
+
+        const userId = req.user._id || req.user.id;
         const planCode = req.body.planCode || req.body.planId || PLAN_CODE;
-        const { couponCode, referralCode } = req.body;
+        const couponCode = String(req.body.couponCode || '').trim().toUpperCase() || undefined;
+        const referralCode = String(req.body.referralCode || '').trim().toUpperCase() || undefined;
 
         const { BILLING_PLANS } = require('../config/billingConfig');
         if (!BILLING_PLANS[planCode]) {
@@ -39,7 +48,7 @@ exports.initiateCheckout = async (req, res, next) => {
         let referral = null;
         const appliedReferralCode = user.referredByCode || referralCode;
 
-        if (user.referredByCode && referralCode && user.referredByCode !== referralCode.trim().toUpperCase()) {
+        if (user.referredByCode && referralCode && String(user.referredByCode).trim().toUpperCase() !== referralCode) {
             return res.status(400).json({
                 success: false,
                 message: 'Referral code is already locked for this account'
@@ -88,14 +97,14 @@ exports.initiateCheckout = async (req, res, next) => {
 
         return res.status(200).json({
             success: true,
-            keyId: process.env.RAZORPAY_KEY_ID,
+            keyId,
             order: {
                 id: razorpayOrder.id,
                 amount: pricing.finalAmountPaise,
                 currency: 'INR'
             },
             checkout: {
-                keyId: process.env.RAZORPAY_KEY_ID,
+                keyId,
                 orderId: razorpayOrder.id,
                 amountPaise: pricing.finalAmountPaise,
                 currency: 'INR'
@@ -117,7 +126,7 @@ exports.initiateCheckout = async (req, res, next) => {
 // @access  Private
 exports.verifyCheckout = async (req, res, next) => {
     try {
-        const userId = req.user._id;
+        const userId = req.user._id || req.user.id;
         const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
         if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
@@ -168,10 +177,11 @@ exports.validateCoupon = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Invalid plan code' });
         }
 
+        const normalizedCode = String(code || '').trim().toUpperCase();
         const pricing = await getPricingBreakdown({
             planCode,
-            couponCode: code,
-            userId: req.user._id
+            couponCode: normalizedCode,
+            userId: req.user._id || req.user.id
         });
 
         return res.status(200).json({

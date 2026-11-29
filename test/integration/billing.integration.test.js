@@ -119,6 +119,9 @@ describe('Billing Integration Test Suite', () => {
 
     describe('Cron Subscription Expiry Sweeper', () => {
         test('reverts expired paid subscriptions cleanly to free plan in bulk', async () => {
+            User.find.mockReturnValue({
+                select: jest.fn().mockResolvedValue([])
+            });
             User.updateMany.mockResolvedValue({
                 acknowledged: true,
                 modifiedCount: 12

@@ -7,6 +7,11 @@ const {
     getUserStats,
     getMasteryProgress,
     getTopicSummary,
+    getTopicAvailability,
+    trackBySubjectAndTopic,
+    trackChapter,
+    generateMicroQuizzes,
+    processLineSession,
     getDashboard,
     getDailyBlitz,
 } = require('../controllers/neuronzController');
@@ -39,6 +44,26 @@ router.get('/mastery', getMasteryProgress);
 // @route   GET /api/neuronz/topics/summary
 // @desc    Get tracked topics summary
 router.get('/topics/summary', getTopicSummary);
+
+// @route   GET /api/neuronz/topics/availability
+// @desc    Check mapped content availability for a subject + topic
+router.get('/topics/availability', getTopicAvailability);
+
+// @route   POST /api/neuronz/track-topic
+// @desc    Track mapped NCERT lines/questions for a subject + topic at Level 1
+router.post('/track-topic', trackBySubjectAndTopic);
+
+// @route   POST /api/neuronz/track-chapter
+// @desc    Track mapped NCERT lines/questions for a chapter at Level 1
+router.post('/track-chapter', trackChapter);
+
+// @route   GET /api/neuronz/quizzes/:lineId
+// @desc    Get or generate micro-quizzes for an NCERT line
+router.get('/quizzes/:lineId', generateMicroQuizzes);
+
+// @route   POST /api/neuronz/session
+// @desc    Record an NCERT line micro-quiz session
+router.post('/session', processLineSession);
 
 // @route   POST /api/neuronz/review
 // @desc    Submit single question answer in NeuronZ review session

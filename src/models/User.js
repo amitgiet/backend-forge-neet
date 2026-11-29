@@ -229,7 +229,23 @@ const UserSchema = new mongoose.Schema({
             email: { type: Boolean, default: true },
             push: { type: Boolean, default: true },
             studyReminders: { type: Boolean, default: true },
-            weeklyReports: { type: Boolean, default: true }
+            weeklyReports: { type: Boolean, default: true },
+            dailyChallenge: { type: Boolean, default: true },
+            neuronzRevision: { type: Boolean, default: true },
+            mockTests: { type: Boolean, default: true },
+            doubtsAndSocial: { type: Boolean, default: true },
+            promotionalAndBilling: { type: Boolean, default: true },
+            preferredStudyHour: { type: Number, min: 5, max: 22, default: 8 },
+            quietHours: {
+                enabled: { type: Boolean, default: true },
+                startHour: { type: Number, min: 0, max: 23, default: 22 },
+                endHour: { type: Number, min: 0, max: 23, default: 7 }
+            }
+        },
+        notificationEngagement: {
+            consecutiveUnopenedAutomated: { type: Number, default: 0 },
+            lastOpenedAt: { type: Date, default: null },
+            inBackoffMode: { type: Boolean, default: false }
         },
         privacy: {
             showProfile: { type: Boolean, default: false },

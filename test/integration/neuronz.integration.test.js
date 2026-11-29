@@ -1,16 +1,30 @@
 jest.mock('../../src/models/UserQuestion');
 jest.mock('../../src/models/ImportedQuestion');
+jest.mock('../../src/models/UserLine');
+jest.mock('../../src/models/NCERTLine');
+jest.mock('../../src/models/Chapter');
 jest.mock('../../src/models/User');
 jest.mock('../../src/models/NotificationLog');
 jest.mock('../../src/models/DailyChallenge');
 jest.mock('../../services/notificationService');
+jest.mock('../../src/services/geminiService');
 
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
 const UserQuestion = require('../../src/models/UserQuestion');
+const ImportedQuestion = require('../../src/models/ImportedQuestion');
+const UserLine = require('../../src/models/UserLine');
+const NCERTLine = require('../../src/models/NCERTLine');
+const Chapter = require('../../src/models/Chapter');
 const User = require('../../src/models/User');
 const NotificationLog = require('../../src/models/NotificationLog');
 const NotificationService = require('../../services/notificationService');
+const GeminiService = require('../../src/services/geminiService');
 const NeuronzService = require('../../src/services/neuronzService');
 const neuronzController = require('../../src/controllers/neuronzController');
+const neuronzRoutes = require('../../src/routes/neuronzRoutes');
 const CronService = require('../../src/services/cronService');
 
 describe('NeuronZ FSRS Spaced Repetition Engine & Batch Integration', () => {
@@ -206,52 +220,426 @@ describe('NeuronZ FSRS Spaced Repetition Engine & Batch Integration', () => {
         test('skips reminder when user has dueCount === 0', async () => {
             NotificationLog.findOne.mockResolvedValue(null);
             UserQuestion.countDocuments.mockResolvedValue(0);
+            const enqueueSpy = jest.spyOn(CronService, 'enqueueNotification').mockResolvedValue(true);
 
-            const user = { _id: 'u_zero_due' };
-            await CronService.sendNeuronZReminder(user, '2026-11-08', 'Asia/Kolkata');
+            const user = { _id: 'u_zero_due', settings: { notifications: { neuronzRevision: true, studyReminders: true } } };
+            const sent = await CronService.evaluateAndEnqueueHabit(
+                user,
+                'neuronz_review_reminder',
+                '2026-11-08',
+                'Asia/Kolkata',
+                require('moment-timezone')('2026-11-08T08:05:00+05:30'),
+                'en',
+                'batch_test'
+            );
 
-            expect(NotificationService.sendEventNotification).not.toHaveBeenCalled();
-            expect(NotificationLog.create).not.toHaveBeenCalled();
+            expect(sent).toBe(false);
+            expect(enqueueSpy).not.toHaveBeenCalled();
+            enqueueSpy.mockRestore();
         });
 
-        test('sends targeted reminder when user has dueCount > 0', async () => {
+        test('enqueues targeted reminder when user has dueCount > 0 and no duplicate morning cron exists', async () => {
             NotificationLog.findOne.mockResolvedValue(null);
             UserQuestion.countDocuments.mockResolvedValue(15);
-            NotificationService.sendEventNotification.mockResolvedValue({ success: true });
-            NotificationLog.create.mockResolvedValue({});
+            const UserActivityLog = require('../../src/models/UserActivityLog');
+            jest.spyOn(UserActivityLog, 'countDocuments').mockResolvedValue(0);
+            const enqueueSpy = jest.spyOn(CronService, 'enqueueNotification').mockResolvedValue(true);
 
-            const user = { _id: 'u_with_due' };
-            await CronService.sendNeuronZReminder(user, '2026-11-08', 'Asia/Kolkata');
+            const user = { _id: 'u_with_due', settings: { notifications: { neuronzRevision: true, studyReminders: true } } };
+            const sent = await CronService.evaluateAndEnqueueHabit(
+                user,
+                'neuronz_review_reminder',
+                '2026-11-08',
+                'Asia/Kolkata',
+                require('moment-timezone')('2026-11-08T08:05:00+05:30'),
+                'en',
+                'batch_test'
+            );
 
-            expect(NotificationService.sendEventNotification).toHaveBeenCalledWith(
+            expect(sent).toBe(true);
+            expect(enqueueSpy).toHaveBeenCalledWith(
                 'u_with_due',
                 'neuronz_review_reminder',
-                '🧠 NeuronZ Memory Decay Alert',
-                'You have 15 high-yield NEET items due for review today.',
-                null,
-                { date: '2026-11-08', dueCount: 15 }
+                expect.any(String),
+                expect.stringContaining('15'),
+                expect.objectContaining({
+                    date: '2026-11-08',
+                    timezone: 'Asia/Kolkata',
+                    dueCount: 15,
+                    batchId: 'batch_test'
+                })
             );
-            expect(NotificationLog.create).toHaveBeenCalled();
+            expect(CronService.initNeuronzMorningReminder).toBeUndefined();
+            expect(CronService.sendMorningDecayAlerts).toBeUndefined();
+            enqueueSpy.mockRestore();
+        });
+    });
+
+    describe('NeuronZ Topic/Chapter Tracking & Micro-Quiz Endpoints (Story 5)', () => {
+        let app;
+        let authHeader;
+        const originalJwtSecret = process.env.JWT_SECRET;
+
+        beforeEach(() => {
+            process.env.JWT_SECRET = 'test_neuronz_jwt_secret';
+            const token = jwt.sign({ id: '507f1f77bcf86cd799439011', tokenVersion: 0 }, process.env.JWT_SECRET);
+            authHeader = `Bearer ${token}`;
+
+            User.findById.mockImplementation((id) => {
+                if (String(id) === '507f1f77bcf86cd799439011') {
+                    const userDoc = {
+                        _id: '507f1f77bcf86cd799439011',
+                        isActive: true,
+                        tokenVersion: 0,
+                        analytics: {
+                            totalQuestionsAttempted: 0,
+                            totalQuestionsCorrect: 0,
+                            overallAccuracy: 0,
+                        },
+                        updateStreak: jest.fn(),
+                        calculateOverallAccuracy: jest.fn(() => 75),
+                        save: jest.fn().mockResolvedValue(true),
+                    };
+                    userDoc.select = jest.fn().mockReturnValue({
+                        lean: jest.fn().mockResolvedValue(userDoc),
+                    });
+                    return userDoc;
+                }
+                return Promise.resolve(null);
+            });
+
+            app = express();
+            app.use(express.json());
+            app.use(cookieParser());
+            app.use('/api/v1/neuronz', neuronzRoutes);
         });
 
-        test('sendMorningDecayAlerts dispatches decay notifications strictly to users with due items', async () => {
-            UserQuestion.aggregate.mockResolvedValue([
-                { _id: 'u_batch_1', dueCount: 8 },
-                { _id: 'u_batch_2', dueCount: 14 }
-            ]);
-            NotificationService.sendEventNotification.mockResolvedValue({ success: true });
+        afterAll(() => {
+            if (originalJwtSecret === undefined) {
+                delete process.env.JWT_SECRET;
+            } else {
+                process.env.JWT_SECRET = originalJwtSecret;
+            }
+        });
 
-            await CronService.sendMorningDecayAlerts();
+        test('rejects unauthenticated requests across new NeuronZ routes with 401', async () => {
+            const availRes = await request(app)
+                .get('/api/v1/neuronz/topics/availability')
+                .query({ subject: 'physics', topic: 'Thermodynamics' });
+            expect(availRes.status).toBe(401);
 
-            expect(NotificationService.sendEventNotification).toHaveBeenCalledTimes(2);
-            expect(NotificationService.sendEventNotification).toHaveBeenCalledWith(
-                'u_batch_1',
-                'neuronz_review_reminder',
-                '🧠 NeuronZ Memory Decay Alert',
-                'You have 8 high-yield NEET items due for review today.',
-                null,
-                { dueCount: 8 }
+            const trackTopicRes = await request(app)
+                .post('/api/v1/neuronz/track-topic')
+                .send({ subject: 'physics', topic: 'Thermodynamics' });
+            expect(trackTopicRes.status).toBe(401);
+
+            const trackChapterRes = await request(app)
+                .post('/api/v1/neuronz/track-chapter')
+                .send({ chapterId: 'phy-11-ch12' });
+            expect(trackChapterRes.status).toBe(401);
+
+            const quizRes = await request(app)
+                .get('/api/v1/neuronz/quizzes/phy-11-1-1');
+            expect(quizRes.status).toBe(401);
+
+            const sessionRes = await request(app)
+                .post('/api/v1/neuronz/session')
+                .send({ lineId: 'phy-11-1-1', correctAnswers: 3, totalQuizzes: 4 });
+            expect(sessionRes.status).toBe(401);
+        });
+
+        test('GET /topics/availability rejects whitespace-only topic with 400', async () => {
+            const res = await request(app)
+                .get('/api/v1/neuronz/topics/availability')
+                .set('Authorization', authHeader)
+                .query({ subject: 'physics', topic: '   ' });
+
+            expect(res.status).toBe(400);
+            expect(res.body.success).toBe(false);
+        });
+
+        test('GET /topics/availability trims topic and returns available true/false with mappedLineCount', async () => {
+            NCERTLine.countDocuments.mockResolvedValueOnce(2);
+            ImportedQuestion.countDocuments.mockResolvedValueOnce(3);
+
+            const availRes = await request(app)
+                .get('/api/v1/neuronz/topics/availability')
+                .set('Authorization', authHeader)
+                .query({ subject: 'Physics', topic: '  Thermodynamics  ' });
+
+            expect(availRes.status).toBe(200);
+            expect(availRes.body).toEqual({
+                success: true,
+                data: { available: true, mappedLineCount: 5 },
+            });
+
+            NCERTLine.countDocuments.mockResolvedValueOnce(0);
+            ImportedQuestion.countDocuments.mockResolvedValueOnce(0);
+
+            const unavailRes = await request(app)
+                .get('/api/v1/neuronz/topics/availability')
+                .set('Authorization', authHeader)
+                .query({ subject: 'Physics', topic: 'Unknown Topic' });
+
+            expect(unavailRes.status).toBe(200);
+            expect(unavailRes.body).toEqual({
+                success: true,
+                data: { available: false, mappedLineCount: 0 },
+            });
+        });
+
+        test('POST /track-topic validates blank topic, returns 404 when unmapped, and enrolls Level 1 items when mapped', async () => {
+            const blankRes = await request(app)
+                .post('/api/v1/neuronz/track-topic')
+                .set('Authorization', authHeader)
+                .send({ subject: 'chemistry', topic: '   ' });
+
+            expect(blankRes.status).toBe(400);
+            expect(blankRes.body.message).toBe('Please select subject and topic');
+
+            NCERTLine.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
+            });
+            ImportedQuestion.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
+            });
+
+            const unmappedRes = await request(app)
+                .post('/api/v1/neuronz/track-topic')
+                .set('Authorization', authHeader)
+                .send({ subject: 'chemistry', topic: 'Unmapped Topic' });
+
+            expect(unmappedRes.status).toBe(404);
+            expect(unmappedRes.body.message).toBe('No mapped NCERT lines/questions yet for this topic.');
+
+            NCERTLine.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({
+                    lean: jest.fn().mockResolvedValue([{ _id: 'lineObj1', lineId: 'bio-11-1-1' }]),
+                }),
+            });
+            ImportedQuestion.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({
+                    lean: jest.fn().mockResolvedValue([
+                        { questionId: 'q_cell_1', subject: 'biology', chapterId: 'bio-11-ch08', topic: 'Cell Biology', subTopic: 'Cell Theory' },
+                    ]),
+                }),
+            });
+            UserLine.bulkWrite.mockResolvedValueOnce({ upsertedCount: 1 });
+            UserQuestion.bulkWrite.mockResolvedValueOnce({ upsertedCount: 1 });
+
+            const trackedRes = await request(app)
+                .post('/api/v1/neuronz/track-topic')
+                .set('Authorization', authHeader)
+                .send({ subject: 'Biology', topic: '  Cell Biology  ' });
+
+            expect(trackedRes.status).toBe(200);
+            expect(trackedRes.body).toEqual({
+                success: true,
+                data: { trackedCount: 2, lineCount: 1, questionCount: 1 },
+            });
+            expect(UserLine.bulkWrite).toHaveBeenCalledTimes(1);
+            expect(UserQuestion.bulkWrite).toHaveBeenCalledTimes(1);
+            const lineOp = UserLine.bulkWrite.mock.calls[0][0][0].updateOne;
+            expect(lineOp.update.$setOnInsert.level).toBe(1);
+            const questionOp = UserQuestion.bulkWrite.mock.calls[0][0][0].updateOne;
+            expect(questionOp.update.$setOnInsert.level).toBe(1);
+        });
+
+        test('POST /track-chapter resolves canonical chapterId or ObjectId, rejects unmapped, and enrolls Level 1 items', async () => {
+            const blankRes = await request(app)
+                .post('/api/v1/neuronz/track-chapter')
+                .set('Authorization', authHeader)
+                .send({ chapterId: '  ' });
+            expect(blankRes.status).toBe(400);
+
+            Chapter.findOne.mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) });
+            const missingRes = await request(app)
+                .post('/api/v1/neuronz/track-chapter')
+                .set('Authorization', authHeader)
+                .send({ chapterId: 'nonexistent-ch' });
+            expect(missingRes.status).toBe(404);
+
+            Chapter.findOne.mockReturnValueOnce({
+                lean: jest.fn().mockResolvedValue({
+                    _id: '507f1f77bcf86cd799439022',
+                    chapterId: 'bio-11-ch01',
+                    subject: 'biology',
+                    ncert: { class: 11, chapterNumber: 1 },
+                }),
+            });
+            NCERTLine.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({
+                    lean: jest.fn().mockResolvedValue([{ _id: 'l1', lineId: 'bio-11-1-1' }]),
+                }),
+            });
+            ImportedQuestion.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({
+                    lean: jest.fn().mockResolvedValue([{ questionId: 'q_bio_1', subject: 'biology', chapterId: 'bio-11-ch01' }]),
+                }),
+            });
+            UserLine.bulkWrite.mockResolvedValueOnce({ upsertedCount: 1 });
+            UserQuestion.bulkWrite.mockResolvedValueOnce({ upsertedCount: 1 });
+
+            const okRes = await request(app)
+                .post('/api/v1/neuronz/track-chapter')
+                .set('Authorization', authHeader)
+                .send({ chapterId: 'bio-11-ch01' });
+
+            expect(okRes.status).toBe(200);
+            expect(okRes.body).toEqual({
+                success: true,
+                data: { trackedCount: 2, lineCount: 1, questionCount: 1 },
+            });
+
+            Chapter.findOne.mockReturnValueOnce({
+                lean: jest.fn().mockResolvedValue({
+                    _id: '507f1f77bcf86cd799439022',
+                    chapterId: 'bio-11-ch01',
+                    subject: 'biology',
+                    ncert: { class: 11, chapterNumber: 1 },
+                }),
+            });
+            NCERTLine.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({
+                    lean: jest.fn().mockResolvedValue([{ _id: 'l1', lineId: 'bio-11-1-1' }]),
+                }),
+            });
+            ImportedQuestion.find.mockReturnValueOnce({
+                select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
+            });
+            UserLine.bulkWrite.mockResolvedValueOnce({ upsertedCount: 1 });
+
+            const objectIdRes = await request(app)
+                .post('/api/v1/neuronz/track-chapter')
+                .set('Authorization', authHeader)
+                .send({ chapterId: '507f1f77bcf86cd799439022' });
+
+            expect(objectIdRes.status).toBe(200);
+            expect(objectIdRes.body.data.trackedCount).toBe(1);
+        });
+
+        test('GET /quizzes/:lineId returns 404 when missing, cached quizzes, and structured fallback when Gemini fails', async () => {
+            NCERTLine.findOne.mockResolvedValueOnce(null);
+            const missingRes = await request(app)
+                .get('/api/v1/neuronz/quizzes/missing-line')
+                .set('Authorization', authHeader);
+            expect(missingRes.status).toBe(404);
+
+            NCERTLine.findOne.mockResolvedValueOnce({
+                _id: '507f1f77bcf86cd799439033',
+                lineId: 'bio-11-1-1',
+                ncertText: 'Mitochondria are the powerhouses of the cell.',
+                generatedQuizzes: [
+                    {
+                        question: 'What is the powerhouse of the cell?',
+                        options: ['Mitochondria', 'Ribosome', 'Golgi', 'Lysosome'],
+                        correctAnswer: 0,
+                        explanation: 'ATP synthesis occurs in mitochondria.',
+                    },
+                ],
+            });
+
+            const cachedRes = await request(app)
+                .get('/api/v1/neuronz/quizzes/507f1f77bcf86cd799439033')
+                .set('Authorization', authHeader);
+
+            expect(cachedRes.status).toBe(200);
+            expect(Array.isArray(cachedRes.body.data)).toBe(true);
+            expect(cachedRes.body.data).toHaveLength(1);
+            expect(cachedRes.body.data[0].question).toBe('What is the powerhouse of the cell?');
+
+            GeminiService.mockImplementationOnce(() => {
+                throw new Error('GEMINI_API_KEY missing');
+            });
+            const saveMock = jest.fn().mockResolvedValue(true);
+            NCERTLine.findOne.mockResolvedValueOnce({
+                _id: '507f1f77bcf86cd799439034',
+                lineId: 'phy-11-1-1',
+                subject: 'physics',
+                class: 11,
+                chapter: 12,
+                conceptTags: ['Thermodynamics'],
+                ncertText: 'First law of thermodynamics states conservation of energy.',
+                generatedQuizzes: [],
+                save: saveMock,
+            });
+
+            const fallbackRes = await request(app)
+                .get('/api/v1/neuronz/quizzes/phy-11-1-1')
+                .set('Authorization', authHeader);
+
+            expect(fallbackRes.status).toBe(200);
+            expect(Array.isArray(fallbackRes.body.data)).toBe(true);
+            expect(fallbackRes.body.data.length).toBeGreaterThanOrEqual(2);
+            expect(fallbackRes.body.data[0]).toEqual(
+                expect.objectContaining({
+                    question: expect.any(String),
+                    options: expect.any(Array),
+                    correctAnswer: expect.any(Number),
+                    explanation: expect.any(String),
+                })
             );
+            expect(saveMock).toHaveBeenCalledTimes(1);
+        });
+
+        test('POST /session updates UserLine + UserQuestion and preserves array and challengeService compatibility', async () => {
+            const badRes = await request(app)
+                .post('/api/v1/neuronz/session')
+                .set('Authorization', authHeader)
+                .send({ lineId: '   ', correctAnswers: 2, totalQuizzes: 4 });
+            expect(badRes.status).toBe(400);
+
+            UserLine.createOrUpdate.mockResolvedValue({
+                lineId: 'line_abc',
+                level: 2,
+                nextRevision: new Date(Date.now() + 72 * 3600000),
+            });
+            UserQuestion.bulkWrite.mockResolvedValue({ upsertedCount: 1 });
+
+            const sessionRes = await request(app)
+                .post('/api/v1/neuronz/session')
+                .set('Authorization', authHeader)
+                .send({
+                    lineId: 'line_abc',
+                    correctAnswers: 3,
+                    totalQuizzes: 4,
+                    timeSpent: 45,
+                    review: [{ question: 'Q1', options: ['A', 'B', 'C', 'D'], selectedAnswer: 0, correctAnswer: 0 }],
+                });
+
+            expect(sessionRes.status).toBe(200);
+            expect(sessionRes.body.success).toBe(true);
+            expect(sessionRes.body.data.level).toBe(2);
+            expect(UserLine.createOrUpdate).toHaveBeenCalledWith(
+                expect.anything(),
+                'line_abc',
+                3,
+                4,
+                45
+            );
+            expect(UserQuestion.bulkWrite).toHaveBeenCalledTimes(1);
+
+            jest.clearAllMocks();
+            UserLine.createOrUpdate.mockResolvedValue({ level: 2, nextRevision: new Date() });
+            UserQuestion.bulkWrite.mockResolvedValue({ upsertedCount: 2 });
+            User.findById.mockResolvedValue(null);
+
+            const arrayResult = await NeuronzService.processLineSession('u123', ['line_1', 'line_2'], {
+                correctAnswers: 4,
+                totalQuizzes: 4,
+                timeSpent: 30,
+            });
+            expect(arrayResult.processedCount).toBe(2);
+            expect(UserLine.createOrUpdate).toHaveBeenCalledTimes(2);
+
+            jest.clearAllMocks();
+            UserLine.createOrUpdate.mockResolvedValue({ level: 2, nextRevision: new Date() });
+            UserQuestion.bulkWrite.mockResolvedValue({ upsertedCount: 1 });
+            User.findById.mockResolvedValue(null);
+
+            const positionalResult = await NeuronzService.processLineSession('u123', 'line_challenge_1', 3, 4, 25);
+            expect(positionalResult.processedCount).toBe(1);
+            expect(UserLine.createOrUpdate).toHaveBeenCalledWith('u123', 'line_challenge_1', 3, 4, 25);
         });
     });
 });

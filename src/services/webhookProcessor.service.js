@@ -5,6 +5,7 @@ const { BILLING_PLANS } = require('../config/billingConfig');
 const subscriptionService = require('./subscription.service');
 const referralService = require('./referral.service');
 const { finalizeCouponRedemption } = require('./coupon.service');
+const NotificationService = require('../../services/notificationService');
 
 const buildPayloadHash = (rawBody) =>
     crypto.createHash('sha256').update(rawBody).digest('hex');
@@ -59,6 +60,20 @@ const processPaymentCaptured = async (paymentEntity) => {
 
     await referralService.grantReferralRewardForPayment(paymentDoc);
 
+    NotificationService.sendEventNotification(
+        paymentDoc.userId,
+        'subscription_activated',
+        '🎉 Pro Plan Activated!',
+        'Your NEETForge Pro subscription is now active. Enjoy unlimited access!',
+        null,
+        {
+            bypassQuietHours: true,
+            bypassDailyCap: true,
+            screen: '/(auth)/(tabs)/profile',
+            collapseTag: `sub_active_${paymentDoc._id}`
+        }
+    ).catch(() => {});
+
     return { status: 'processed' };
 };
 
@@ -72,6 +87,21 @@ const processPaymentFailed = async (paymentEntity) => {
 
     paymentDoc.status = 'failed';
     await paymentDoc.save();
+
+    NotificationService.sendEventNotification(
+        paymentDoc.userId,
+        'subscription_payment_failed',
+        '⚠️ Payment Failed',
+        'Your recent subscription payment could not be completed. Tap to retry.',
+        null,
+        {
+            bypassDailyCap: true,
+            screen: '/(auth)/(tabs)/profile',
+            params: { openUpgrade: '1' },
+            collapseTag: `sub_fail_${paymentDoc._id}`
+        }
+    ).catch(() => {});
+
     return { status: 'processed' };
 };
 
@@ -142,5 +172,7 @@ const processRazorpayWebhook = async ({ eventId, eventType, payload, rawBody }) 
 };
 
 module.exports = {
-    processRazorpayWebhook
+    processRazorpayWebhook,
+    processPaymentCaptured,
+    processPaymentFailed
 };

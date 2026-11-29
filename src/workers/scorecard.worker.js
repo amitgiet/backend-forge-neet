@@ -6,6 +6,7 @@ const ChapterMastery = require('../models/ChapterMastery');
 const ScorecardAttempt = require('../models/ScorecardAttempt');
 const User = require('../models/User');
 const redisClient = require('../config/redis');
+const NotificationService = require('../../services/notificationService');
 
 const scorecardResponseSchema = {
   type: SchemaType.OBJECT,
@@ -211,13 +212,30 @@ const processScorecardJob = async (job) => {
       processingStatus: 'completed'
     };
 
+    let attemptId = scorecardAttemptId ? String(scorecardAttemptId) : '';
     if (scorecardAttemptId) {
       await ScorecardAttempt.findByIdAndUpdate(scorecardAttemptId, payload);
     } else {
-      await ScorecardAttempt.create({
+      const created = await ScorecardAttempt.create({
         userId,
         ...payload
       });
+      attemptId = created?._id ? String(created._id) : '';
+    }
+
+    if (userId) {
+      NotificationService.sendEventNotification(
+        userId,
+        'scorecard_analysis_ready',
+        '📊 AI Scorecard Ready!',
+        `Your ${parsedData.testName || 'NEET Mock Test'} analysis is ready.`,
+        null,
+        {
+          screen: '/(auth)/mock-analyzer',
+          params: { attemptId },
+          collapseTag: `scorecard_${attemptId}`
+        }
+      ).catch(() => {});
     }
 
     await job.updateProgress(100);
@@ -234,6 +252,21 @@ const processScorecardJob = async (job) => {
         processingStatus: 'failed',
         errorMessage: error.message
       }).catch(() => {});
+    }
+    if (userId) {
+      const attemptId = scorecardAttemptId ? String(scorecardAttemptId) : '';
+      NotificationService.sendEventNotification(
+        userId,
+        'scorecard_analysis_ready',
+        '⚠️ Scorecard Processing Failed',
+        'We could not process your scorecard. Tap to retry.',
+        null,
+        {
+          screen: '/(auth)/mock-analyzer',
+          params: { attemptId },
+          collapseTag: `scorecard_${attemptId}`
+        }
+      ).catch(() => {});
     }
     throw error;
   } finally {

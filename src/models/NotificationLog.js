@@ -8,25 +8,58 @@ const notificationLogSchema = new mongoose.Schema({
     },
     notificationType: {
         type: String,
-        required: false // Used for new format (e.g., 'meal_breakfast', 'ai_recipe_ready')
-    },
-    mealType: {
-        type: String,
-        required: false // Kept for backward compatibility with helper.js
+        required: true
     },
     date: {
-        type: String, // String format YYYY-MM-DD
+        type: String,
         required: [true, 'Please provide a date']
     },
     timezone: {
         type: String,
-        default: 'UTC'
+        default: 'Asia/Kolkata'
     },
     title: {
         type: String,
         default: null
     },
     body: {
+        type: String,
+        default: null
+    },
+    channelId: {
+        type: String,
+        default: 'default'
+    },
+    deliveryStatus: {
+        type: String,
+        enum: ['queued', 'sent', 'partial_failure', 'failed', 'suppressed'],
+        default: 'sent'
+    },
+    suppressedReason: {
+        type: String,
+        default: null
+    },
+    tokenCount: {
+        type: Number,
+        default: 1
+    },
+    successCount: {
+        type: Number,
+        default: 0
+    },
+    failureCount: {
+        type: Number,
+        default: 0
+    },
+    openedAt: {
+        type: Date,
+        default: null
+    },
+    batchId: {
+        type: String,
+        default: null
+    },
+    dedupKey: {
         type: String,
         default: null
     },
@@ -38,17 +71,17 @@ const notificationLogSchema = new mongoose.Schema({
     timestamps: true
 });
 
-// Compound unique indexes to prevent multiple notifications of the same type in one day for a user
-// First one: userId + date + notificationType + timezone
 notificationLogSchema.index(
-    { userId: 1, date: 1, notificationType: 1, timezone: 1 },
-    { unique: true, partialFilterExpression: { notificationType: { $exists: true, $ne: null } } }
+    { userId: 1, notificationType: 1, dedupKey: 1, timezone: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            dedupKey: { $type: 'string' },
+            deliveryStatus: { $in: ['queued', 'sent', 'partial_failure'] }
+        }
+    }
 );
 
-// Second one: userId + date + mealType + timezone (for backward compatibility)
-notificationLogSchema.index(
-    { userId: 1, date: 1, mealType: 1, timezone: 1 },
-    { unique: true, partialFilterExpression: { mealType: { $exists: true, $ne: null } } }
-);
+notificationLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 2592000 });
 
 module.exports = mongoose.model('NotificationLog', notificationLogSchema);

@@ -1,4 +1,5 @@
 const QuizGeneratorService = require('../services/quizGeneratorService');
+const QuizMeta = require('../models/QuizMeta');
 const ErrorResponse = require('../utils/errorResponse');
 
 /**
@@ -75,9 +76,17 @@ exports.generateQuiz = async (req, res, next) => {
  */
 exports.getQuiz = async (req, res, next) => {
   try {
+    const userId = String(req.user?._id || req.user?.id || '');
     const { quizId } = req.params;
 
     const quiz = await QuizGeneratorService.getQuizById(quizId);
+    if (!quiz) {
+      return next(new ErrorResponse('Quiz not found', 404));
+    }
+
+    if (!quiz.ownerUserId || String(quiz.ownerUserId) !== userId) {
+      return next(new ErrorResponse('Not authorized to access this quiz', 403));
+    }
 
     res.status(200).json({
       success: true,
@@ -190,17 +199,29 @@ exports.deleteQuiz = async (req, res, next) => {
  */
 exports.getQuizStats = async (req, res, next) => {
   try {
+    const userId = String(req.user?._id || req.user?.id || '');
     const { quizId } = req.params;
 
-    const quiz = await QuizGeneratorService.getQuizById(quizId);
+    const quiz = await QuizMeta.findById(quizId).lean();
+    if (!quiz) {
+      return next(new ErrorResponse('Quiz not found', 404));
+    }
+
+    if (!quiz.ownerUserId || String(quiz.ownerUserId) !== userId) {
+      return next(new ErrorResponse('Not authorized to view stats for this quiz', 403));
+    }
+
+    const attempts = (Array.isArray(quiz.attempts) ? quiz.attempts : [])
+      .filter((a) => !a.userId || String(a.userId) === userId)
+      .sort((a, b) => new Date(b.attemptDate || 0) - new Date(a.attemptDate || 0));
 
     const stats = {
       quizId: quiz._id,
       topic: quiz.topic,
-      totalAttempts: quiz.totalAttempts,
-      avgScore: quiz.avgScore,
+      totalAttempts: quiz.totalAttempts || attempts.length,
+      avgScore: quiz.avgScore || 0,
       totalMarks: quiz.totalQuestions,
-      attempts: []
+      attempts
     };
 
     res.status(200).json({
@@ -208,6 +229,9 @@ exports.getQuizStats = async (req, res, next) => {
       data: stats
     });
   } catch (error) {
+    if (error?.name === 'CastError') {
+      return next(new ErrorResponse('Quiz not found', 404));
+    }
     next(new ErrorResponse(error.message, 500));
   }
 };
