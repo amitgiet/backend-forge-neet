@@ -1,4 +1,22 @@
 const User = require('../models/User');
+const ImportedCurriculum = require('../models/ImportedCurriculum');
+const { docStats } = require('../utils/qbankSourceMeta');
+
+let qbankTotalsCache = { data: null, expiresAt: 0 };
+const getQbankTotals = async () => {
+    if (qbankTotalsCache.data && qbankTotalsCache.expiresAt > Date.now()) return qbankTotalsCache.data;
+    try {
+        const docs = await ImportedCurriculum.find(
+            { isHidden: { $ne: true } },
+            { 'topics.topic': 1, 'topics.sub_topics.uids': 1 }
+        ).lean();
+        const totalQuestions = docs.reduce((n, d) => n + docStats(d.topics || []).question_count, 0);
+        qbankTotalsCache = { data: { totalQuestions }, expiresAt: Date.now() + 10 * 60 * 1000 };
+        return qbankTotalsCache.data;
+    } catch (_) {
+        return { totalQuestions: null };
+    }
+};
 const Token = require('../models/Token');
 const OtpVerification = require('../models/OtpVerification');
 const fast2smsService = require('../services/sms/fast2sms.service');
@@ -183,6 +201,9 @@ exports.getMe = async (req, res, next) => {
             totalQuestionsInBank = await ImportedQuestion.countDocuments({ isActive: { $ne: false } });
         } catch (_) {}
 
+        // Questions actually reachable in the Q-Bank (visible curriculum, no bookmark duplicates) — the raw DB total above includes Hindi twins/unlinked imports.
+        const qbankStats = await getQbankTotals();
+
         // Calculate real actual question attempts across test attempts and curriculum quiz runs
         const [testAgg, currAgg] = await Promise.all([
             TestAttempt.aggregate([
@@ -225,6 +246,7 @@ exports.getMe = async (req, res, next) => {
 
         const userData = user.toObject();
         userData.totalQuestionsInBank = totalQuestionsInBank;
+        userData.qbankStats = qbankStats;
         userData.analytics.totalQuestionsAttempted = realTotalAttempted;
         userData.analytics.totalQuestionsCorrect = realTotalCorrect;
         userData.analytics.overallAccuracy = realOverallAccuracy;

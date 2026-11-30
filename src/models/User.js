@@ -154,6 +154,7 @@ const UserSchema = new mongoose.Schema({
         level: { type: Number, default: 1 },
         currentStreak: { type: Number, default: 0 },
         longestStreak: { type: Number, default: 0 },
+        streakFreezes: { type: Number, default: 0 },
         lastStudyDate: { type: Date },
         badges: [{
             badgeId: String,
@@ -337,37 +338,15 @@ UserSchema.methods.getSignedJwtToken = function () {
     );
 };
 
-// Update streak logic
+// Update streak logic (single implementation: IST days + streak freezes, shared with Q-Bank runs)
 UserSchema.methods.updateStreak = function () {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const lastStudy = this.gamification.lastStudyDate ?
-        new Date(this.gamification.lastStudyDate) : null;
-
-    if (lastStudy) {
-        lastStudy.setHours(0, 0, 0, 0);
-        const diffDays = Math.round((today - lastStudy) / (1000 * 60 * 60 * 24));
-
-        if (diffDays === 1) {
-            // Consecutive day
-            this.gamification.currentStreak += 1;
-            this.gamification.longestStreak = Math.max(
-                this.gamification.longestStreak,
-                this.gamification.currentStreak
-            );
-        } else if (diffDays > 1) {
-            // Streak broken
-            this.gamification.currentStreak = 1;
-        }
-        // If diffDays === 0, same day - no change
-    } else {
-        // First time studying
-        this.gamification.currentStreak = 1;
-        this.gamification.longestStreak = 1;
-    }
-
-    this.gamification.lastStudyDate = new Date();
+    const { evaluateCurriculumStreak } = require('../utils/streakHelper');
+    const res = evaluateCurriculumStreak(this.gamification || {}, 0, new Date(), 0);
+    if (!res.updated) return;
+    this.gamification.currentStreak = res.currentStreak;
+    this.gamification.longestStreak = res.longestStreak;
+    this.gamification.streakFreezes = res.streakFreezes;
+    this.gamification.lastStudyDate = res.lastStudyDate;
 };
 
 // Get top 3 weaknesses
