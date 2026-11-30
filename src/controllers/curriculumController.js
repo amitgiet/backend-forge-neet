@@ -206,7 +206,7 @@ exports.getAllChapters = async (req, res) => {
         }
 
         const chapters = await ImportedCurriculum.find(
-            { subject: subject.toLowerCase() },
+            { subject: subject.toLowerCase(), isHidden: { $ne: true } },
             { _id: 1, subject: 1, type: 1, isHidden: 1, order: 1, toppersEssentials: 1 }
         ).sort({ order: 1 }).lean();
 
