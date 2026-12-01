@@ -2,6 +2,20 @@ const User = require('../models/User');
 const ImportedCurriculum = require('../models/ImportedCurriculum');
 const { docStats } = require('../utils/qbankSourceMeta');
 
+
+let questionBankTotalCache = { value: 92999, expiresAt: 0 };
+const getQuestionBankTotal = async () => {
+    if (questionBankTotalCache.expiresAt > Date.now()) return questionBankTotalCache.value;
+    try {
+        // Counting the whole collection on every /me call was slow; the number changes rarely, so cache it.
+        const value = await ImportedQuestion.countDocuments({ isActive: { $ne: false } });
+        questionBankTotalCache = { value, expiresAt: Date.now() + 30 * 60 * 1000 };
+    } catch (_) {
+        questionBankTotalCache.expiresAt = Date.now() + 60 * 1000;
+    }
+    return questionBankTotalCache.value;
+};
+
 let qbankTotalsCache = { data: null, expiresAt: 0 };
 const getQbankTotals = async () => {
     if (qbankTotalsCache.data && qbankTotalsCache.expiresAt > Date.now()) return qbankTotalsCache.data;
@@ -196,10 +210,14 @@ exports.getMe = async (req, res, next) => {
             await ensureReferralForUser(user);
         }
 
-        let totalQuestionsInBank = 92999;
-        try {
-            totalQuestionsInBank = await ImportedQuestion.countDocuments({ isActive: { $ne: false } });
-        } catch (_) {}
+        // Fast path for the app-start auth check (AuthContext): just who the user is, no stats/aggregates.
+        if (req.query?.lite === '1') {
+            const liteUser = user.toObject();
+            delete liteUser.password;
+            return res.json({ success: true, data: liteUser });
+        }
+
+        const totalQuestionsInBank = await getQuestionBankTotal();
 
         // Questions actually reachable in the Q-Bank (visible curriculum, no bookmark duplicates) — the raw DB total above includes Hindi twins/unlinked imports.
         const qbankStats = await getQbankTotals();
