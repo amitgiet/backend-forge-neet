@@ -111,13 +111,25 @@ exports.getAccuracyTrend = async (req, res) => {
             { 'score.correct': 1, 'score.attempted': 1, createdAt: 1 }
         ).lean();
 
+        // Q-Bank practice runs count towards the trend too (mock tests alone left Q-Bank-only users empty).
+        const subtopicAttempts = await ImportedSubtopicAttempt.find(
+            { userId, createdAt: { $gte: since } },
+            { correctAnswers: 1, totalQuestions: 1, createdAt: 1 }
+        ).lean();
+
         // Bucket by ISO week
         const buckets = {};
-        for (const attempt of attempts) {
-            const weekStart = startOfWeek(attempt.createdAt).toISOString().slice(0, 10);
+        const addToBucket = (date, correct, attempted) => {
+            const weekStart = startOfWeek(date).toISOString().slice(0, 10);
             if (!buckets[weekStart]) buckets[weekStart] = { correct: 0, attempted: 0 };
-            buckets[weekStart].correct += Number(attempt.score?.correct || 0);
-            buckets[weekStart].attempted += Number(attempt.score?.attempted || 0);
+            buckets[weekStart].correct += correct;
+            buckets[weekStart].attempted += attempted;
+        };
+        for (const attempt of attempts) {
+            addToBucket(attempt.createdAt, Number(attempt.score?.correct || 0), Number(attempt.score?.attempted || 0));
+        }
+        for (const sa of subtopicAttempts) {
+            addToBucket(sa.createdAt, Number(sa.correctAnswers || 0), Number(sa.totalQuestions || 0));
         }
 
         // Build ordered array of last N weeks
